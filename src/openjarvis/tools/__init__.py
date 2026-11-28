@@ -51,6 +51,7 @@ _BUILTIN_TOOL_MODULES = (
     "browser_axtree",
     "proactive_tools",
     "school_mail_tool",
+    "campus_tools",
 )
 
 for _name in _BUILTIN_TOOL_MODULES:

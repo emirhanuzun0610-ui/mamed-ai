@@ -638,3 +638,121 @@ def test_gazi_personal_professor_addresses_caught_in_fallback(
     assert decision.category == "hoca"
     assert decision.professor_name == expected_name
     assert decision.formatted_notification.startswith(f"{expected_name} hoca mail attı: ")
+
+
+# ---------------------------------------------------------------------------
+# Mailden quiz / kısa sınav / ek sınav yakalama ve campus_store entegrasyonu
+# ---------------------------------------------------------------------------
+
+
+def test_quiz_detection_from_professor_mail_with_llm(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from openjarvis.intelligence.campus_store import query_exams, upsert_exam_from_mail
+
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+    llm_stub, _ = _make_llm_stub(
+        {
+            "is_professor": True,
+            "professor_name": "Prof. Dr. Ahmet Yılmaz",
+            "category": "hoca",
+            "summary": "ME303 dersinde 3 Aralık Perşembe 10:00'da M-204'te 15 dakikalık quiz yapılacaktır. Kapsam: Entropi.",
+            "reason": "Hoca ders için kısa sınav (quiz) duyurusu yaptı.",
+            "is_quiz_or_extra_exam": True,
+            "detected_exam": {
+                "course_code": "ME303",
+                "course_name": "Termodinamik",
+                "exam_type": "quiz",
+                "date": "2026-12-03",
+                "time": "10:00",
+                "room": "M-204",
+                "topics": "Entropi",
+            },
+        }
+    )
+
+    decision = analyze_school_mail(
+        sender_name="Prof. Dr. Ahmet Yılmaz",
+        sender_email="ahmetyilmaz@gazi.edu.tr",
+        subject="ME303 Kısa Sınav (Quiz) Duyurusu",
+        body="Merhaba arkadaşlar, 3 Aralık Perşembe 10:00'da M-204'te quiz yapacağız. Kapsam: Entropi.",
+        rules=SchoolMailRules(school_domains=["gazi.edu.tr"]),
+        llm_callable=llm_stub,
+    )
+
+    assert decision.is_professor is True
+    assert decision.is_quiz_or_extra_exam is True
+    assert decision.detected_exam is not None
+    assert decision.detected_exam["course_code"] == "ME303"
+    assert decision.detected_exam["exam_type"] == "quiz"
+    assert decision.detected_exam["date"] == "2026-12-03"
+    assert decision.formatted_notification.startswith(
+        "Prof. Dr. Ahmet Yılmaz hoca mail attı: [Quiz Duyurusu] "
+    )
+
+    saved, created = upsert_exam_from_mail(
+        decision.detected_exam,
+        source_mail_uid="gazi-msg-901",
+    )
+    assert created is True
+    assert saved.source == "mail_quiz"
+
+    # Aynı mail UID tekrar işlendiğinde duplicate eklememeli
+    _, created_again = upsert_exam_from_mail(
+        decision.detected_exam,
+        source_mail_uid="gazi-msg-901",
+    )
+    assert created_again is False
+    assert len(query_exams(course_query="ME303", include_past=True)) == 1
+
+
+def test_quiz_and_lab_exam_detection_in_fallback_mode(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+
+    decision = analyze_school_mail(
+        sender_name="Öğr. Gör. Caner Kaya",
+        sender_email="canerkaya@gazi.edu.tr",
+        subject="BM204 Lab Sınavı Duyurusu",
+        body="Arkadaşlar 2026-12-08 günü saat 13:30'da Derslik: Lab-2 içinde lab sınavı yapılacaktır. Kapsam: Bağlı listeler.",
+        rules=SchoolMailRules(school_domains=["gazi.edu.tr"]),
+    )
+
+    assert decision.is_professor is True
+    assert decision.is_quiz_or_extra_exam is True
+    assert decision.detected_exam is not None
+    assert decision.detected_exam["course_code"] == "BM204"
+    assert decision.detected_exam["exam_type"] == "lab"
+    assert decision.detected_exam["date"] == "2026-12-08"
+    assert decision.detected_exam["time"] == "13:30"
+    assert decision.detected_exam["room"] == "Lab-2"
+    assert "[Lab Sınavı Duyurusu]" in decision.formatted_notification
+
+
+def test_general_announcement_never_marks_quiz():
+    llm_stub, _ = _make_llm_stub(
+        {
+            "is_professor": False,
+            "professor_name": "",
+            "category": "genel_duyuru",
+            "summary": "Kulüp bilgi yarışması (quiz night) Cuma akşamı.",
+            "reason": "Kulüp etkinliği.",
+            "is_quiz_or_extra_exam": True,
+            "detected_exam": {"course_name": "Quiz Night", "exam_type": "quiz"},
+        }
+    )
+
+    decision = analyze_school_mail(
+        sender_name="Gazi IEEE Topluluğu",
+        sender_email="ieee@gazi.edu.tr",
+        subject="Quiz Night Etkinliği",
+        body="Cuma akşamı kulüp bilgi yarışmamıza davetlisiniz.",
+        llm_callable=llm_stub,
+    )
+
+    assert decision.is_professor is False
+    assert decision.is_quiz_or_extra_exam is False
+    assert decision.detected_exam is None

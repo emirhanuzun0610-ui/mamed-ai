@@ -208,6 +208,9 @@ def main() -> None:
             "/mod derin — Derin / Gelişmiş Mod\n"
             "/mod oto — Otomatik mod yönlendirmesini aç/kapat\n"
             "/durum — Aktif sunucu (PC veya Bulut) ve mod bilgisi\n"
+            "/program — Bugünün veya belirtilen günün ders programı\n"
+            "/sinavlar — Yaklaşan sınavlar ve mailden yakalanan quizler\n"
+            "/yemek — Okul yemekhanesi günün menüsü\n"
             "/maildurum — Okul e-posta dinleyici durumu ve son hoca mailleri\n"
             "/mailkontrol — Okul e-postasını hemen şimdi kontrol et\n"
             "/ses — Sesli Türkçe yanıtları aç/kapat\n"
@@ -331,6 +334,64 @@ def main() -> None:
         except Exception as exc:
             await update.message.reply_text(f"Okul mail kontrolü başarısız: {exc}")
 
+    async def cmd_program(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        chat = update.effective_chat
+        if chat is None or not _is_chat_allowed(chat.id):
+            return
+        from openjarvis.intelligence.campus_store import format_daily_schedule_message
+
+        arg = " ".join(context.args).strip() if context.args else ""
+        try:
+            msg = format_daily_schedule_message(arg or None) or "Bugün için kayıtlı ders bulunmuyor."
+        except ValueError:
+            msg = "Gün anlaşılamadı. Örnek: /program, /program yarin, /program pazartesi"
+        await update.message.reply_text(msg[:4000])
+
+    async def cmd_sinavlar(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        chat = update.effective_chat
+        if chat is None or not _is_chat_allowed(chat.id):
+            return
+        from openjarvis.intelligence.campus_store import query_exams
+
+        query_arg = " ".join(context.args).strip() if context.args else ""
+        items = query_exams(course_query=query_arg, include_past=False)
+        if not items:
+            text = (
+                f"'{query_arg}' için yaklaşan sınav veya quiz kaydı bulunamadı."
+                if query_arg
+                else "Yaklaşan kayıtlı sınav veya quiz bulunmuyor."
+            )
+            await update.message.reply_text(text)
+            return
+
+        lines = ["Yaklaşan Sınav ve Quiz Takvimi:"]
+        for item in items[:15]:
+            badge = " [Mailden Quiz]" if item.get("source") == "mail_quiz" else ""
+            course = " ".join(p for p in (item.get("course_code"), item.get("course_name")) if p)
+            date_str = item.get("date") or "Tarih belirsiz"
+            time_str = f" {item['time']}" if item.get("time") else ""
+            room_str = f" | Derslik: {item['room']}" if item.get("room") else ""
+            lines.append(
+                f"- {course} ({item.get('exam_type_label', 'Sınav')}{badge}): "
+                f"{date_str}{time_str} ({item.get('days_remaining_text', '')}){room_str}"
+            )
+        await update.message.reply_text("\n".join(lines)[:4000])
+
+    async def cmd_yemek(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        chat = update.effective_chat
+        if chat is None or not _is_chat_allowed(chat.id):
+            return
+        import asyncio
+        from openjarvis.server.campus_dining import fetch_daily_dining_menu
+
+        res = await asyncio.to_thread(fetch_daily_dining_menu)
+        if res.get("available") and res.get("menu_text"):
+            await update.message.reply_text(str(res["menu_text"])[:4000])
+        else:
+            await update.message.reply_text(
+                str(res.get("reason") or "Bugün için yemek menüsü bulunamadı.")[:4000]
+            )
+
     async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         chat = update.effective_chat
         if chat is None or not _is_chat_allowed(chat.id) or not update.message or not update.message.text:
@@ -386,6 +447,9 @@ def main() -> None:
     app.add_handler(CommandHandler("ses", cmd_ses))
     app.add_handler(CommandHandler("maildurum", cmd_maildurum))
     app.add_handler(CommandHandler("mailkontrol", cmd_mailkontrol))
+    app.add_handler(CommandHandler("program", cmd_program))
+    app.add_handler(CommandHandler("sinavlar", cmd_sinavlar))
+    app.add_handler(CommandHandler("yemek", cmd_yemek))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
     app.add_handler(MessageHandler(filters.VOICE, handle_voice))
 

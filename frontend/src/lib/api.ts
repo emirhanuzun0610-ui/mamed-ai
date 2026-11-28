@@ -1334,3 +1334,214 @@ export function applyHashPairing(): boolean {
     return false;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Okul E-Posta Dinleyici & Kampüs Asistanı
+// ---------------------------------------------------------------------------
+
+export interface RecentProfessorMail {
+  uid: number;
+  message_id: string;
+  professor_name: string;
+  sender_name: string;
+  sender_email: string;
+  subject: string;
+  summary: string;
+  formatted_notification: string;
+  received_at: string;
+  attachments: string[];
+  is_quiz_or_extra_exam?: boolean;
+  detected_exam?: Record<string, unknown> | null;
+  notified: boolean;
+  notified_at?: string | null;
+}
+
+export interface SchoolMailStatus {
+  watcher_running: boolean;
+  status: string;
+  connection_type: string;
+  pid?: number | null;
+  imap_host: string;
+  imap_port: number;
+  username: string;
+  folder: string;
+  configured: boolean;
+  telegram_configured: boolean;
+  initialized: boolean;
+  last_uid: number;
+  last_connected_at?: string | null;
+  last_check_at?: string | null;
+  last_error?: string | null;
+  updated_at?: string | null;
+  total_professor_mails: number;
+  filtered_announcements_count: number;
+  filtered_system_count: number;
+  recent_professor_mails: RecentProfessorMail[];
+}
+
+export interface SchoolMailRules {
+  professor_whitelist: string[];
+  announcement_blacklist: string[];
+  course_keywords: string[];
+  school_domains: string[];
+}
+
+export async function fetchSchoolMailStatus(): Promise<SchoolMailStatus> {
+  const res = await apiFetch('/v1/mamed/school-mail/status');
+  if (!res.ok) throw new Error(`Okul e-posta durumu alınamadı: ${res.status}`);
+  return res.json();
+}
+
+export async function fetchSchoolMailRules(): Promise<SchoolMailRules> {
+  const res = await apiFetch('/v1/mamed/school-mail/rules');
+  if (!res.ok) throw new Error(`E-posta kuralları alınamadı: ${res.status}`);
+  return res.json();
+}
+
+export async function updateSchoolMailRules(
+  payload: Partial<SchoolMailRules>,
+): Promise<SchoolMailRules> {
+  const res = await apiFetch('/v1/mamed/school-mail/rules', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`E-posta kuralları güncellenemedi: ${res.status}`);
+  return res.json();
+}
+
+export async function triggerSchoolMailCheck(): Promise<Record<string, unknown>> {
+  const res = await apiFetch('/v1/mamed/school-mail/check-now', { method: 'POST' });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Kontrol başarısız: ${res.status}`);
+  }
+  return res.json();
+}
+
+export interface ScheduleCourseEntry {
+  course_code: string;
+  course_name: string;
+  start_time: string;
+  end_time: string;
+  room: string;
+  instructor: string;
+  notes: string;
+}
+
+export interface CampusScheduleResponse {
+  days: Record<string, ScheduleCourseEntry[]>;
+  updated_at: string;
+  today_message?: string | null;
+}
+
+export interface CampusExamEntry {
+  id: string;
+  course_code: string;
+  course_name: string;
+  exam_type: 'vize' | 'final' | 'quiz' | 'lab' | 'butunleme' | 'diger';
+  exam_type_label?: string;
+  date: string;
+  time: string;
+  room: string;
+  topics: string;
+  source: 'manual' | 'mail_quiz';
+  source_mail_uid?: string;
+  notes?: string;
+  days_remaining?: number | null;
+  days_remaining_text?: string;
+}
+
+export interface CampusDiningConfig {
+  url: string;
+  notify_hour: number;
+  notify_minute: number;
+  cached_date: string;
+  cached_menu_text: string;
+}
+
+export interface CampusDiningMenu {
+  available: boolean;
+  date: string;
+  url: string;
+  items: string[];
+  menu_text: string;
+  cached: boolean;
+  reason?: string;
+}
+
+export interface CampusDiningResponse {
+  config: CampusDiningConfig;
+  menu: CampusDiningMenu;
+}
+
+export async function fetchCampusSchedule(): Promise<CampusScheduleResponse> {
+  const res = await apiFetch('/v1/mamed/campus/schedule');
+  if (!res.ok) throw new Error(`Ders programı alınamadı: ${res.status}`);
+  return res.json();
+}
+
+export async function updateCampusSchedule(
+  days: Record<string, ScheduleCourseEntry[]>,
+): Promise<CampusScheduleResponse> {
+  const res = await apiFetch('/v1/mamed/campus/schedule', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ days }),
+  });
+  if (!res.ok) throw new Error(`Ders programı kaydedilemedi: ${res.status}`);
+  return res.json();
+}
+
+export async function fetchCampusExams(includePast = true): Promise<CampusExamEntry[]> {
+  const res = await apiFetch(`/v1/mamed/campus/exams?include_past=${includePast}`);
+  if (!res.ok) throw new Error(`Sınav takvimi alınamadı: ${res.status}`);
+  const data = await res.json();
+  return data.exams || [];
+}
+
+export async function updateCampusExams(
+  exams: Partial<CampusExamEntry>[],
+): Promise<CampusExamEntry[]> {
+  const res = await apiFetch('/v1/mamed/campus/exams', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ exams }),
+  });
+  if (!res.ok) throw new Error(`Sınav takvimi kaydedilemedi: ${res.status}`);
+  const data = await res.json();
+  return data.exams || [];
+}
+
+export async function fetchCampusDining(refresh = false): Promise<CampusDiningResponse> {
+  const res = await apiFetch(`/v1/mamed/campus/dining?refresh=${refresh}`);
+  if (!res.ok) throw new Error(`Yemekhane bilgisi alınamadı: ${res.status}`);
+  return res.json();
+}
+
+export async function updateCampusDining(payload: {
+  url?: string;
+  notify_hour?: number;
+  notify_minute?: number;
+}): Promise<CampusDiningResponse> {
+  const res = await apiFetch('/v1/mamed/campus/dining', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Yemekhane ayarı güncellenemedi: ${res.status}`);
+  return res.json();
+}
+
+export async function triggerCampusTestNotify(
+  kind: 'schedule' | 'dining',
+  targetDate?: string,
+): Promise<{ sent: boolean; message: string; error?: string | null }> {
+  const res = await apiFetch('/v1/mamed/campus/test-notify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ kind, ...(targetDate ? { target_date: targetDate } : {}) }),
+  });
+  if (!res.ok) throw new Error(`Test bildirimi gönderilemedi: ${res.status}`);
+  return res.json();
+}

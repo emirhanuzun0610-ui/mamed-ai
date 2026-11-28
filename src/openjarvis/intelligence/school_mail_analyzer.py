@@ -349,6 +349,8 @@ class SchoolMailDecision:
     summary: str
     formatted_notification: str
     reason: str
+    is_quiz_or_extra_exam: bool = False
+    detected_exam: Optional[Dict[str, Any]] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
@@ -590,9 +592,163 @@ def clean_professor_name(sender_name: str, sender_email: str = "") -> str:
     return " ".join(formatted)
 
 
-def format_professor_notification(professor_name: str, summary: str) -> str:
+def _normalize_detected_exam(raw: Any) -> Optional[Dict[str, Any]]:
+    """``detected_exam`` sözlüğünü sabit şemaya normalize eder."""
+    if not isinstance(raw, Mapping):
+        return None
+    from openjarvis.intelligence.campus_store import (
+        _clean_course_code,
+        _normalize_exam_type,
+        _normalize_hhmm,
+        _parse_date_value,
+    )
+
+    course_code = _clean_course_code(str(raw.get("course_code") or ""))
+    course_name = str(raw.get("course_name") or "").strip()
+    exam_type = _normalize_exam_type(str(raw.get("exam_type") or "quiz"))
+    parsed_date = _parse_date_value(raw.get("date"))
+    date_str = parsed_date.isoformat() if parsed_date else str(raw.get("date") or "").strip()
+    time_str = _normalize_hhmm(str(raw.get("time") or ""))
+    room = str(raw.get("room") or "").strip()
+    topics = str(raw.get("topics") or "").strip()
+    if not any((course_code, course_name, date_str, time_str, room, topics)):
+        return None
+    return {
+        "course_code": course_code,
+        "course_name": course_name,
+        "exam_type": exam_type,
+        "date": date_str,
+        "time": time_str,
+        "room": room,
+        "topics": topics,
+    }
+
+
+_QUIZ_TRIGGER_RE = re.compile(
+    r"\b(?:quiz|kuiz|pop\s*quiz|kisa\s+sinav|habersiz\s+sinav|"
+    r"lab(?:oratuvar)?\s+sinav[ıi]?|telafi\s+sinav[ıi]?|"
+    r"mazeret\s+sinav[ıi]?|ek\s+sinav|ara\s+quiz)\b",
+    re.IGNORECASE,
+)
+_NEW_EXAM_TRIGGER_RE = re.compile(
+    r"\b(?:yeni\s+sinav|sinav\s+yapilacak|sinav\s+tarihi|sinav\s+saati)\b",
+    re.IGNORECASE,
+)
+_COURSE_CODE_EXTRACT_RE = re.compile(r"\b([A-Za-z]{2,6}\s?-?\s?\d{3,4}[A-Za-z]?)\b")
+_EXAM_TIME_EXTRACT_RE = re.compile(r"\b([01]?\d|2[0-3])[:.]([0-5]\d)\b")
+_EXAM_ROOM_EXTRACT_RE = re.compile(
+    r"(?:derslik|amfi|salon|oda|s[ıi]n[ıi]f)\s*[:.]\s*([A-Za-zÇĞİÖŞÜçğıöşü0-9\-/]{2,24})"
+    r"|(?:derslik|amfi|salon)\s+([A-ZÇĞİÖŞÜa-zçğıöşü0-9]+-\d{1,4})"
+    r"|\b((?:[A-ZÇĞİÖŞÜ]{1,4}|Lab|LAB)-\d{1,4})\b",
+    re.IGNORECASE,
+)
+_EXAM_TOPICS_EXTRACT_RE = re.compile(
+    r"(?:kapsam|konu(?:lar)?)\s*[:.]\s*([^\n.]{3,140})",
+    re.IGNORECASE,
+)
+
+
+def _detect_quiz_or_extra_exam(
+    subject: str,
+    body: str,
+    rules: Optional[SchoolMailRules] = None,
+) -> tuple[bool, Optional[Dict[str, Any]]]:
+    """Hoca mailinde quiz / kısa sınav / lab sınavı / ek sınav duyurusu yakalar."""
+    from openjarvis.intelligence.campus_store import (
+        _clean_course_code,
+        _normalize_exam_type,
+        _parse_date_value,
+    )
+
+    combined_raw = f"{subject or ''}\n{body or ''}"
+    combined_norm = _tr_normalize(combined_raw)
+    if not combined_norm:
+        return False, None
+
+    is_quiz_trigger = bool(_QUIZ_TRIGGER_RE.search(combined_norm))
+    is_new_exam = bool(_NEW_EXAM_TRIGGER_RE.search(combined_norm))
+    # Vize/final dışı yeni duyurular veya açık quiz/lab/telafi/ek sınavlar yakalanır
+    if not (is_quiz_trigger or is_new_exam):
+        return False, None
+
+    exam_type = _normalize_exam_type(combined_norm)
+    if is_quiz_trigger and exam_type == "diger":
+        exam_type = "quiz"
+
+    code_m = _COURSE_CODE_EXTRACT_RE.search(combined_raw)
+    course_code = _clean_course_code(code_m.group(1)) if code_m else ""
+
+    course_name = ""
+    if rules and rules.course_keywords:
+        for kw in rules.course_keywords:
+            if kw and _tr_normalize(kw) in combined_norm and _clean_course_code(kw) != course_code:
+                course_name = kw.strip()
+                break
+    if not course_name and subject:
+        subj_clean = re.sub(r"^\s*\[[^\]]+\]\s*", "", subject).strip()
+        if code_m:
+            subj_clean = subj_clean.replace(code_m.group(1), "").strip(" :-|")
+        course_name = subj_clean[:80]
+
+    parsed_date = _parse_date_value(combined_raw)
+    date_str = parsed_date.isoformat() if parsed_date else ""
+
+    time_m = _EXAM_TIME_EXTRACT_RE.search(combined_raw)
+    time_str = f"{int(time_m.group(1)):02d}:{time_m.group(2)}" if time_m else ""
+
+    room = ""
+    room_m = _EXAM_ROOM_EXTRACT_RE.search(combined_raw)
+    if room_m:
+        room = (room_m.group(1) or room_m.group(2) or room_m.group(3) or "").strip(" .,;")
+
+    topics = ""
+    topics_m = _EXAM_TOPICS_EXTRACT_RE.search(combined_raw)
+    if topics_m:
+        topics = topics_m.group(1).strip(" .,;")
+
+    detected = _normalize_detected_exam(
+        {
+            "course_code": course_code,
+            "course_name": course_name,
+            "exam_type": exam_type,
+            "date": date_str,
+            "time": time_str,
+            "room": room,
+            "topics": topics,
+        }
+    )
+    if detected is None:
+        detected = {
+            "course_code": course_code,
+            "course_name": course_name,
+            "exam_type": exam_type,
+            "date": date_str,
+            "time": time_str,
+            "room": room,
+            "topics": topics,
+        }
+    return True, detected
+
+
+def format_professor_notification(
+    professor_name: str,
+    summary: str,
+    *,
+    is_quiz_or_extra_exam: bool = False,
+    detected_exam: Optional[Mapping[str, Any]] = None,
+) -> str:
     """Hoca bildirimi biçimi: ``"{professor_name} hoca mail attı: {summary}"``."""
     clean_summary = re.sub(r"\s+", " ", (summary or "")).strip()
+    if is_quiz_or_extra_exam and clean_summary:
+        norm_sum = _tr_normalize(clean_summary)
+        exam_type = str((detected_exam or {}).get("exam_type") or "").strip().lower()
+        if exam_type == "quiz" and not norm_sum.startswith("[quiz"):
+            clean_summary = f"[Quiz Duyurusu] {clean_summary}"
+        elif exam_type == "lab" and not norm_sum.startswith("[lab"):
+            clean_summary = f"[Lab Sınavı Duyurusu] {clean_summary}"
+        elif "sinav" not in norm_sum and "quiz" not in norm_sum:
+            clean_summary = f"[Sınav Duyurusu] {clean_summary}"
+
     clean_name = re.sub(r"\s+", " ", (professor_name or "")).strip()
     if not clean_name:
         return f"Hoca mail attı: {clean_summary}"
@@ -858,14 +1014,18 @@ def _build_gemini_prompts(
         "- Tarih, saat, son teslim tarihi, derslik/salon/amfi, sınav veya ödev kapsamı, istenen aksiyon, "
         "ek dosya adları ve bağlantı (link) bilgilerini KESİNLİKLE atlama.\n"
         "- Gereksiz selamlaşma (Merhaba, İyi çalışmalar vb.) ve imza bloklarını çıkar.\n"
-        "- professor_name alanından (GUZEM), (UZEM), (LMS) gibi platform eklerini temizle.\n\n"
+        "- professor_name alanından (GUZEM), (UZEM), (LMS) gibi platform eklerini temizle.\n"
+        "- Hoca mailinde quiz, kısa sınav, pop quiz, lab sınavı, telafi/ek sınav veya yeni sınav "
+        'duyurusu geçiyorsa "is_quiz_or_extra_exam": true yap ve "detected_exam" nesnesini doldur.\n\n'
         "Çıktı formatı (yalnızca tek bir JSON nesnesi):\n"
         "{\n"
         '  "is_professor": true veya false,\n'
         '  "professor_name": "Hocanın temiz adı ve varsa akademik unvanı (değilse boş string)",\n'
         '  "category": "hoca" | "genel_duyuru" | "sistem_otomatik",\n'
         '  "summary": "Eksiksiz net Türkçe özet",\n'
-        '  "reason": "Kısa Türkçe karar gerekçesi"\n'
+        '  "reason": "Kısa Türkçe karar gerekçesi",\n'
+        '  "is_quiz_or_extra_exam": false,\n'
+        '  "detected_exam": null veya {"course_code": "", "course_name": "", "exam_type": "quiz|lab|vize|final|butunleme|diger", "date": "YYYY-MM-DD", "time": "HH:MM", "room": "", "topics": ""}\n'
         "}"
     )
 
@@ -1054,8 +1214,22 @@ def _fallback_analyze(
         body=body,
         is_professor=is_professor,
     )
+    is_quiz_or_extra_exam = False
+    detected_exam: Optional[Dict[str, Any]] = None
+    if is_professor:
+        is_quiz_or_extra_exam, detected_exam = _detect_quiz_or_extra_exam(
+            subject, body, rules
+        )
+
     formatted_notification = (
-        format_professor_notification(professor_name, summary) if is_professor else ""
+        format_professor_notification(
+            professor_name,
+            summary,
+            is_quiz_or_extra_exam=is_quiz_or_extra_exam,
+            detected_exam=detected_exam,
+        )
+        if is_professor
+        else ""
     )
     return SchoolMailDecision(
         is_professor=is_professor,
@@ -1064,6 +1238,8 @@ def _fallback_analyze(
         summary=summary,
         formatted_notification=formatted_notification,
         reason=reason,
+        is_quiz_or_extra_exam=is_quiz_or_extra_exam,
+        detected_exam=detected_exam,
     )
 
 
@@ -1165,8 +1341,44 @@ def analyze_school_mail(
     if not reason:
         reason = f"2. katman Gemini sınıflandırması: {category}."
 
+    is_quiz_or_extra_exam = False
+    detected_exam: Optional[Dict[str, Any]] = None
+    if is_professor:
+        llm_exam = _normalize_detected_exam(parsed.get("detected_exam"))
+        rule_quiz, rule_exam = _detect_quiz_or_extra_exam(subject, body, resolved_rules)
+        is_quiz_or_extra_exam = bool(parsed.get("is_quiz_or_extra_exam")) or (llm_exam is not None) or rule_quiz
+        if llm_exam is not None and rule_exam is not None:
+            detected_exam = {
+                "course_code": llm_exam["course_code"] or rule_exam["course_code"],
+                "course_name": llm_exam["course_name"] or rule_exam["course_name"],
+                "exam_type": llm_exam["exam_type"] if llm_exam["exam_type"] != "diger" else rule_exam["exam_type"],
+                "date": llm_exam["date"] or rule_exam["date"],
+                "time": llm_exam["time"] or rule_exam["time"],
+                "room": llm_exam["room"] or rule_exam["room"],
+                "topics": llm_exam["topics"] or rule_exam["topics"],
+            }
+        else:
+            detected_exam = llm_exam or rule_exam
+        if is_quiz_or_extra_exam and detected_exam is None:
+            detected_exam = {
+                "course_code": "",
+                "course_name": "",
+                "exam_type": "quiz",
+                "date": "",
+                "time": "",
+                "room": "",
+                "topics": "",
+            }
+
     formatted_notification = (
-        format_professor_notification(professor_name, summary) if is_professor else ""
+        format_professor_notification(
+            professor_name,
+            summary,
+            is_quiz_or_extra_exam=is_quiz_or_extra_exam,
+            detected_exam=detected_exam,
+        )
+        if is_professor
+        else ""
     )
 
     return SchoolMailDecision(
@@ -1176,6 +1388,8 @@ def analyze_school_mail(
         summary=summary,
         formatted_notification=formatted_notification,
         reason=reason,
+        is_quiz_or_extra_exam=is_quiz_or_extra_exam,
+        detected_exam=detected_exam,
     )
 
 

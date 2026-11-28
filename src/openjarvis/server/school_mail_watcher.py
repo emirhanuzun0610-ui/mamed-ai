@@ -33,6 +33,7 @@ import httpx
 from dotenv import dotenv_values, load_dotenv
 
 from openjarvis.core.paths import get_config_dir
+from openjarvis.intelligence.campus_store import upsert_exam_from_mail
 from openjarvis.intelligence.school_mail_analyzer import (
     SchoolMailDecision,
     analyze_school_mail,
@@ -567,6 +568,24 @@ class ImapIdleWatcher:
         )
 
         if decision.is_professor:
+            quiz_saved = False
+            is_quiz = bool(getattr(decision, "is_quiz_or_extra_exam", False))
+            detected_exam = getattr(decision, "detected_exam", None)
+            if is_quiz and isinstance(detected_exam, dict) and detected_exam:
+                try:
+                    _, quiz_saved = upsert_exam_from_mail(
+                        detected_exam,
+                        source_mail_uid=msg_id or uid_key,
+                    )
+                    self._safe_log(
+                        logging.INFO,
+                        "Mailden sinav/quiz takvime islendi (UID=%s, yeni=%s).",
+                        uid,
+                        quiz_saved,
+                    )
+                except Exception as exc:
+                    self._safe_log(logging.WARNING, "Mailden quiz takvime eklenemedi (UID=%s): %s", uid, exc)
+
             self.config.refresh_dynamic_env()
             notif_text = decision.formatted_notification or f"{decision.professor_name} hoca mail attı: {decision.summary}"
             notified = False
@@ -599,6 +618,8 @@ class ImapIdleWatcher:
                     "formatted_notification": notif_text,
                     "received_at": parsed["received_at"],
                     "attachments": parsed["attachments"],
+                    "is_quiz_or_extra_exam": is_quiz,
+                    "detected_exam": detected_exam,
                     "notified": notified,
                     "notified_at": _now_iso() if notified else None,
                 },
