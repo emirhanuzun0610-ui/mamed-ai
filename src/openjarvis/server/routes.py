@@ -379,6 +379,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                 trace_store=getattr(request.app.state, "trace_store", None),
                 bus=getattr(request.app.state, "bus", None),
                 memory_service=getattr(request.app.state, "memory_service", None),
+                mode_addendum=mode_addendum,
             )
         return await _handle_stream(
             engine,
@@ -420,6 +421,7 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
             complexity_info,
             trace_store=getattr(request.app.state, "trace_store", None),
             bus=getattr(request.app.state, "bus", None),
+            mode_addendum=mode_addendum,
         )
     else:
         bus = getattr(request.app.state, "bus", None)
@@ -597,11 +599,11 @@ def _handle_direct(
 ) -> ChatCompletionResponse:
     """Direct engine call without agent."""
     messages = _to_messages(req.messages)
-    from openjarvis.server.mamed_modes import get_mode_state
+    from openjarvis.server.mamed_modes import build_campus_live_context, get_mode_state
 
     _m_state = get_mode_state()
     _m_id = req.mode if req.mode in _m_state["modes"] else _m_state["mode"]
-    _m_addendum = _m_state["modes"][_m_id].get("system_addendum", "")
+    _m_addendum = _m_state["modes"][_m_id].get("system_addendum", "") + build_campus_live_context()
     messages = _ensure_identity_prompt(messages, app_config, mode_addendum=_m_addendum)
     kwargs: dict[str, Any] = {}
     if req.tools:
@@ -732,6 +734,7 @@ def _handle_agent(
     *,
     trace_store=None,
     bus=None,
+    mode_addendum: str = "",
 ) -> ChatCompletionResponse:
     """Run through agent.
 
@@ -746,6 +749,8 @@ def _handle_agent(
 
     # Build context from prior messages
     ctx = AgentContext()
+    if mode_addendum:
+        ctx.conversation.add(Message(role=Role.SYSTEM, content=mode_addendum))
     if len(req.messages) > 1:
         prior = _to_messages(req.messages[:-1])
         for m in prior:
@@ -816,6 +821,7 @@ async def _handle_agent_stream(
     trace_store=None,
     bus=None,
     memory_service=None,
+    mode_addendum: str = "",
 ):
     """Run the configured agent and return its result as an SSE response.
 
@@ -852,6 +858,7 @@ async def _handle_agent_stream(
                 complexity_info,
                 trace_store=trace_store,
                 bus=bus,
+                mode_addendum=mode_addendum,
             )
         except Exception as exc:
             logging.getLogger("openjarvis.server").error(
@@ -947,11 +954,11 @@ async def _handle_stream_tools(
     regresses non-tool-capable engines.
     """
     messages = _to_messages(req.messages)
-    from openjarvis.server.mamed_modes import get_mode_state
+    from openjarvis.server.mamed_modes import build_campus_live_context, get_mode_state
 
     _m_state = get_mode_state()
     _m_id = req.mode if req.mode in _m_state["modes"] else _m_state["mode"]
-    _m_addendum = _m_state["modes"][_m_id].get("system_addendum", "")
+    _m_addendum = _m_state["modes"][_m_id].get("system_addendum", "") + build_campus_live_context()
     messages = _ensure_identity_prompt(messages, app_config, mode_addendum=_m_addendum)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
     use_cloud = await asyncio.to_thread(_uses_direct_cloud_router, engine, model)
@@ -1081,11 +1088,11 @@ async def _handle_stream(
     from openjarvis.server.cloud_router import stream_cloud, stream_local
 
     messages = _to_messages(req.messages)
-    from openjarvis.server.mamed_modes import get_mode_state
+    from openjarvis.server.mamed_modes import build_campus_live_context, get_mode_state
 
     _m_state = get_mode_state()
     _m_id = req.mode if req.mode in _m_state["modes"] else _m_state["mode"]
-    _m_addendum = _m_state["modes"][_m_id].get("system_addendum", "")
+    _m_addendum = _m_state["modes"][_m_id].get("system_addendum", "") + build_campus_live_context()
     messages = _ensure_identity_prompt(messages, app_config, mode_addendum=_m_addendum)
     chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
 
