@@ -6,8 +6,10 @@ import json
 import os
 import threading
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Literal, Optional
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
@@ -187,6 +189,82 @@ def auto_route_mode(text: str) -> ModeId:
     return "standard"
 
 
+def build_campus_live_context() -> str:
+    """Ders programı, yaklaşan sınavlar/quizler, yemekhane ve son hoca mailleri için güncel özet üretir."""
+    sections: list[str] = []
+    try:
+        try:
+            now_tr = datetime.now(ZoneInfo("Europe/Istanbul"))
+        except Exception:
+            now_tr = datetime.now(timezone(timedelta(hours=3)))
+        today_tr = now_tr.date()
+
+        from openjarvis.intelligence.campus_store import (
+            WEEKDAYS_CANONICAL,
+            WEEKDAY_LABELS_TR,
+            load_dining_config,
+            load_schedule,
+            query_exams,
+        )
+
+        sched = load_schedule()
+        sched_lines: list[str] = []
+        for day_key in WEEKDAYS_CANONICAL:
+            entries = sched.days.get(day_key) or []
+            if not entries:
+                continue
+            label = WEEKDAY_LABELS_TR.get(day_key, day_key)
+            courses = "; ".join(
+                f"{e.start_time}-{e.end_time} {e.course_code} {e.course_name}"
+                + (f" ({e.room})" if e.room else "")
+                for e in entries
+            )
+            sched_lines.append(f"- {label}: {courses}")
+        if sched_lines:
+            sections.append("Haftalık Ders Programı:\n" + "\n".join(sched_lines))
+
+        exams = query_exams(include_past=False, reference_date=today_tr)
+        if exams:
+            exam_lines: list[str] = []
+            for ex in exams[:15]:
+                src = " [Mailden Quiz]" if ex.get("source") == "mail_quiz" else ""
+                note = f" | Not: {ex['notes']}" if ex.get("notes") else ""
+                tm = ex.get("time") or "saat belirtilmemiş"
+                rm = f" | Derslik: {ex['room']}" if ex.get("room") else ""
+                exam_lines.append(
+                    f"- {ex.get('date')} ({tm}) | {ex.get('course_code')} {ex.get('course_name')} "
+                    f"[{ex.get('exam_type_label', 'Sınav')}{src}] ({ex.get('days_remaining_text', '')}){rm}{note}"
+                )
+            sections.append("Yaklaşan Sınavlar ve Quizler:\n" + "\n".join(exam_lines))
+
+        dcfg = load_dining_config()
+        if dcfg.cached_date == today_tr.isoformat() and dcfg.cached_menu_text:
+            sections.append("Bugünün Yemekhane Menüsü:\n" + dcfg.cached_menu_text)
+    except Exception:
+        pass
+
+    try:
+        from openjarvis.intelligence.school_mail_analyzer import load_recent_school_mails
+
+        mails = load_recent_school_mails(limit=3, only_professor=True)
+        if mails:
+            mail_lines = [
+                f"- {m.get('professor_name', 'Hoca')}: {m.get('summary') or m.get('subject', '')}"
+                for m in mails
+            ]
+            sections.append("Son Hoca E-Postaları:\n" + "\n".join(mail_lines))
+    except Exception:
+        pass
+
+    if not sections:
+        return ""
+    return (
+        "\n\n[GÜNCEL KAMPÜS VE SINAV BİLGİLERİ — Bu veriler kullanıcının güncel kayıtlarıdır; "
+        "ders, sınav, quiz, yemek veya hoca maili sorulursa doğrudan bunlara dayanarak kesin ve net yanıt ver:]\n"
+        + "\n\n".join(sections)
+    )
+
+
 def resolve_effective_mode(
     requested_mode: Optional[str],
     user_text: str,
@@ -209,7 +287,11 @@ def resolve_effective_mode(
         chosen = auto_route_mode(user_text)
     else:
         chosen = state["mode"]
-    return chosen, modes[chosen], None
+    selected_cfg = dict(modes[chosen])
+    campus_ctx = build_campus_live_context()
+    if campus_ctx:
+        selected_cfg["system_addendum"] = (selected_cfg.get("system_addendum") or "") + campus_ctx
+    return chosen, selected_cfg, None
 
 
 # ---- FastAPI Router ----

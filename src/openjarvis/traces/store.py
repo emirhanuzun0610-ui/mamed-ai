@@ -13,6 +13,15 @@ from typing import Any, List, Optional
 from openjarvis.core.events import Event, EventBus, EventType
 from openjarvis.core.types import StepType, Trace, TraceStep
 
+
+def _safe_json_dumps(obj: Any) -> str:
+    def _default(value: Any) -> str:
+        if isinstance(value, (bytes, bytearray)):
+            return value.decode("utf-8", errors="replace")
+        return str(value)
+
+    return json.dumps(obj, default=_default)
+
 _CREATE_TRACES = """\
 CREATE TABLE IF NOT EXISTS traces (
     id                   INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -193,8 +202,8 @@ class TraceStore:
                 trace.ended_at,
                 trace.total_tokens,
                 trace.total_latency_seconds,
-                json.dumps(trace.metadata),
-                json.dumps(trace.messages),
+                _safe_json_dumps(trace.metadata),
+                _safe_json_dumps(trace.messages),
             ),
         )
         for idx, step in enumerate(trace.steps):
@@ -208,9 +217,9 @@ class TraceStore:
                     else step.step_type,
                     step.timestamp,
                     step.duration_seconds,
-                    json.dumps(step.input),
-                    json.dumps(step.output),
-                    json.dumps(step.metadata),
+                    _safe_json_dumps(step.input),
+                    _safe_json_dumps(step.output),
+                    _safe_json_dumps(step.metadata),
                 ),
             )
         self._conn.commit()
