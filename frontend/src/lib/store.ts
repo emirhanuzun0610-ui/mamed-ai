@@ -203,9 +203,11 @@ interface AppState {
   mamedAutoRoute: boolean;
   mamedModesMeta: Record<string, MamedModeMeta>;
   wakeWordEnabled: boolean;
+  micRecording: boolean;
   setMamedMode: (mode: MamedModeId) => Promise<void>;
   setMamedAutoRoute: (autoRoute: boolean) => Promise<void>;
   setWakeWordEnabled: (enabled: boolean) => void;
+  setMicRecording: (recording: boolean) => void;
   syncMamedModeFromServer: () => Promise<void>;
 
   // Actions: models & server
@@ -263,6 +265,7 @@ interface AppState {
 
 export const useAppStore = create<AppState>((set, get) => {
   const initial = loadConversations();
+  const initialSettings = loadSettings();
   const convList = Object.values(initial.conversations).sort(
     (a, b) => b.updatedAt - a.updatedAt,
   );
@@ -278,11 +281,11 @@ export const useAppStore = create<AppState>((set, get) => {
 
     models: [],
     modelsLoading: true,
-    selectedModel: '',
+    selectedModel: initialSettings.defaultModel || 'gemini-3.5-flash',
     serverInfo: null,
     savings: null,
 
-    settings: loadSettings(),
+    settings: initialSettings,
 
     commandPaletteOpen: false,
     sidebarOpen: true,
@@ -343,7 +346,7 @@ export const useAppStore = create<AppState>((set, get) => {
         title: 'New chat',
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        model: model || get().selectedModel || 'default',
+        model: model || get().selectedModel || 'gemini-3.5-flash',
         messages: [],
       };
       store.conversations[conv.id] = conv;
@@ -473,7 +476,9 @@ export const useAppStore = create<AppState>((set, get) => {
     mamedAutoRoute: false,
     mamedModesMeta: {},
     wakeWordEnabled: false,
+    micRecording: false,
     setWakeWordEnabled: (enabled: boolean) => set({ wakeWordEnabled: enabled }),
+    setMicRecording: (recording: boolean) => set({ micRecording: recording }),
     syncMamedModeFromServer: async () => {
       try {
         const data = await fetchMamedMode();
@@ -524,34 +529,31 @@ export const useAppStore = create<AppState>((set, get) => {
 
     setModels: (models: ModelInfo[]) =>
       set((state) => {
-        // Ollama returns embed-only models (e.g. nomic-embed-text) in the
-        // same list as chat models. Auto-picking models[0] selected the
-        // embedder and every chat failed with HTTP 400 "does not support
-        // chat". Prefer a real chat model for selection / fallback.
-        const chatModels = models.filter((m) => !isEmbedOnlyModel(m.id));
-        const preferred =
-          (state.settings.defaultModel &&
-            chatModels.some((m) => m.id === state.settings.defaultModel) &&
-            state.settings.defaultModel) ||
-          chatModels[0]?.id ||
-          models.find((m) => !isEmbedOnlyModel(m.id))?.id ||
-          '';
+        const activeModeModel =
+          state.mamedModesMeta?.[state.mamedMode]?.model ||
+          state.settings.defaultModel ||
+          'gemini-3.5-flash';
 
-        const currentIsBad =
-          !!state.selectedModel && isEmbedOnlyModel(state.selectedModel);
-        const currentMissing =
-          !!state.selectedModel &&
-          !models.some((m) => m.id === state.selectedModel);
+        const isDisallowedModel = (id: string) =>
+          !id ||
+          isEmbedOnlyModel(id) ||
+          id.toLowerCase().includes('starcoder');
 
-        if (!state.selectedModel || currentIsBad || currentMissing) {
-          // Prefer a real chat model. If none exist, clear a bad/missing
-          // selection rather than keeping an embed-only id that 400s on chat.
-          return {
-            models,
-            selectedModel: preferred,
-          };
+        // Aktif Mamed modu modelini (örn. gemini-3.5-flash) veya seçili geçerli
+        // sohbet modelini sunucu listesiyle (örn. bigcode/starcoder2-15b) asla ezme.
+        if (state.selectedModel && !isDisallowedModel(state.selectedModel)) {
+          return { models };
         }
-        return { models };
+
+        const chatModels = models.filter((m) => !isDisallowedModel(m.id));
+        const preferred = !isDisallowedModel(activeModeModel)
+          ? activeModeModel
+          : chatModels[0]?.id || '';
+
+        return {
+          models,
+          selectedModel: preferred,
+        };
       }),
     setModelsLoading: (loading: boolean) => set({ modelsLoading: loading }),
     setSelectedModel: (model: string) => set({ selectedModel: model }),

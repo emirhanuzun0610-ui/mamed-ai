@@ -8,22 +8,22 @@ interface MicButtonProps {
   reason?: 'not-enabled' | 'no-backend' | 'streaming';
 }
 
+export function getMicTooltipText(
+  state: SpeechState,
+  reason?: 'not-enabled' | 'no-backend' | 'streaming',
+): string {
+  if (reason === 'not-enabled') return 'Ayarlardan sesli girişi aç';
+  if (reason === 'no-backend') return 'Ses motoru hazır değil';
+  if (reason === 'streaming') return 'Yanıt bekleniyor';
+  if (state === 'recording') return 'Kaydı durdur';
+  if (state === 'transcribing') return 'Metne çevriliyor...';
+  return 'Sesli komut (Bas-Konuş)';
+}
+
 export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) {
   const [showTooltip, setShowTooltip] = useState(false);
 
-  const tooltipText =
-    reason === 'not-enabled'
-      ? 'Ayarlardan sesli girişi aç'
-      : reason === 'no-backend'
-        ? 'Ses motoru hazır değil'
-        : reason === 'streaming'
-          ? 'Yanıt bekleniyor'
-          : state === 'recording'
-            ? 'Kaydı durdur'
-            : state === 'transcribing'
-              ? 'Metne çevriliyor...'
-              : 'Sesli komut (Bas-Konuş)';
-
+  const tooltipText = getMicTooltipText(state, reason);
   const isInactive = disabled || state === 'transcribing';
 
   return (
@@ -33,8 +33,13 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
       onMouseLeave={() => setShowTooltip(false)}
     >
       <button
+        type="button"
         onClick={onClick}
         disabled={isInactive}
+        aria-label={tooltipText}
+        aria-pressed={state === 'recording'}
+        onFocus={() => setShowTooltip(true)}
+        onBlur={() => setShowTooltip(false)}
         className="p-2 rounded-xl transition-all shrink-0"
         style={{
           background: state === 'recording'
@@ -63,9 +68,10 @@ export function MicButton({ state, onClick, disabled, reason }: MicButtonProps) 
           </svg>
         )}
       </button>
-      {showTooltip && isInactive && (
+      {showTooltip && (
         <div
-          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1.5 rounded-lg text-xs whitespace-nowrap pointer-events-none"
+          role="tooltip"
+          className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1.5 rounded-lg text-xs whitespace-nowrap pointer-events-none z-50"
           style={{
             background: 'var(--color-text)',
             color: 'var(--color-bg)',

@@ -1,10 +1,9 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { Send, Square, Paperclip, Search } from 'lucide-react';
+import { Send, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAppStore, generateId } from '../../lib/store';
-import { streamChat, streamResearch } from '../../lib/sse';
+import { streamChat } from '../../lib/sse';
 import { fetchSavings } from '../../lib/api';
-import { listConnectors, getSyncStatus } from '../../lib/connectors-api';
 import { serializeToolCallArguments } from '../../lib/tool-call';
 import {
   audioFromCompletionChunk,
@@ -16,69 +15,9 @@ import { useSpeech } from '../../hooks/useSpeech';
 import type {
   ChatMessage,
   MessageTelemetry,
-  ResearchSearchTrace,
-  ResearchSource,
   TokenUsage,
   ToolCallInfo,
 } from '../../types';
-
-// While Deep Research is toggled on, poll connected sources for sync
-// progress so we can surface "Searching over N items — sync in progress"
-// next to the toggle. Polling is gated on `enabled` so toggling DR off
-// stops the network chatter immediately.
-function useResearchCorpusSync(enabled: boolean): {
-  syncing: boolean;
-  itemsSynced: number;
-} {
-  const [state, setState] = useState({ syncing: false, itemsSynced: 0 });
-
-  useEffect(() => {
-    if (!enabled) {
-      setState({ syncing: false, itemsSynced: 0 });
-      return;
-    }
-    let cancelled = false;
-
-    const poll = async () => {
-      try {
-        const list = await listConnectors();
-        const connected = list.filter((c) => c.connected);
-        if (connected.length === 0) {
-          if (!cancelled) setState({ syncing: false, itemsSynced: 0 });
-          return;
-        }
-        const results = await Promise.all(
-          connected.map(async (c) => {
-            try {
-              return await getSyncStatus(c.connector_id);
-            } catch {
-              return null;
-            }
-          }),
-        );
-        let syncing = false;
-        let itemsSynced = 0;
-        for (const r of results) {
-          if (!r) continue;
-          if (r.state === 'syncing') syncing = true;
-          itemsSynced += r.items_synced ?? 0;
-        }
-        if (!cancelled) setState({ syncing, itemsSynced });
-      } catch {
-        // Network blip — leave previous state intact.
-      }
-    };
-
-    poll();
-    const interval = setInterval(poll, 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(interval);
-    };
-  }, [enabled]);
-
-  return state;
-}
 
 export function InputArea() {
   const [input, setInput] = useState('');
@@ -89,7 +28,6 @@ export function InputArea() {
   const activeId = useAppStore((s) => s.activeId);
   const selectedModel = useAppStore((s) => s.selectedModel);
   const streamState = useAppStore((s) => s.streamState);
-  const messages = useAppStore((s) => s.messages);
   const speechEnabled = useAppStore((s) => s.settings.speechEnabled);
   const maxTokens = useAppStore((s) => s.settings.maxTokens);
   const temperature = useAppStore((s) => s.settings.temperature);
@@ -99,11 +37,9 @@ export function InputArea() {
   const setStreamState = useAppStore((s) => s.setStreamState);
   const resetStream = useAppStore((s) => s.resetStream);
   const modelLoading = useAppStore((s) => s.modelLoading);
-  const deepResearch = useAppStore((s) => s.deepResearch);
-  const setDeepResearch = useAppStore((s) => s.setDeepResearch);
   const mamedMode = useAppStore((s) => s.mamedMode);
   const syncMamedModeFromServer = useAppStore((s) => s.syncMamedModeFromServer);
-  const corpusSync = useResearchCorpusSync(deepResearch);
+  const setMicRecording = useAppStore((s) => s.setMicRecording);
   const isCurrentChatStreaming = streamState.isStreaming && streamState.conversationId === activeId;
 
   const {
@@ -114,8 +50,14 @@ export function InputArea() {
     stopRecording,
   } = useSpeech();
 
+  useEffect(() => {
+    setMicRecording(speechState === 'recording');
+    return () => {
+      setMicRecording(false);
+    };
+  }, [speechState, setMicRecording]);
+
   // Abort in-flight stream when the user switches models mid-generation.
-  // This prevents errors from trying to continue a stream with a stale model.
   const prevModelRef = useRef(selectedModel);
   useEffect(() => {
     if (prevModelRef.current !== selectedModel && streamState.isStreaming) {
@@ -151,7 +93,7 @@ export function InputArea() {
           setInput((prev) => (prev ? prev + ' ' + text : text));
         }
       } catch {
-        // Error is captured in useSpeech
+        // Hata useSpeech içinde yakalanır ve toast ile gösterilir
       }
     } else {
       await startRecording();
@@ -206,7 +148,6 @@ export function InputArea() {
       role: 'assistant',
       content: '',
       timestamp: Date.now(),
-      isResearch: deepResearch || undefined,
     };
     addMessage(convId, assistantMsg);
 
@@ -226,17 +167,13 @@ export function InputArea() {
     let audioMeta: { url: string } | undefined;
     let routedEngine: string | undefined;
     const toolCalls: ToolCallInfo[] = [];
-    const researchTraces: ResearchSearchTrace[] = [];
-    const researchSourcesByRef = new Map<number, ResearchSource>();
-    const flushSources = () =>
-      Array.from(researchSourcesByRef.values()).sort((a, b) => a.ref - b.ref);
     let lastFlush = 0;
     let ttftMs: number | undefined;
 
     setStreamState({
       conversationId: convId,
       isStreaming: true,
-      phase: deepResearch ? 'Araştırılıyor...' : 'Mamed düşünüyor...',
+      phase: 'Mamed düşünüyor...',
       elapsedMs: 0,
       activeToolCalls: [],
       content: '',
@@ -245,137 +182,10 @@ export function InputArea() {
       timestamp: Date.now(),
       level: 'info',
       category: 'chat',
-      message: deepResearch
-        ? `Research: "${content.slice(0, 80)}${content.length > 80 ? '...' : ''}"`
-        : `Request: "${content.slice(0, 80)}${content.length > 80 ? '...' : ''}" → ${selectedModel}`,
+      message: `Request: "${content.slice(0, 80)}${content.length > 80 ? '...' : ''}" → ${effectiveModel}`,
     });
 
     try {
-      if (deepResearch) {
-        for await (const ev of streamResearch(
-          content,
-          selectedModel,
-          controller.signal,
-        )) {
-          if (ev.type === 'search_call') {
-            const trace: ResearchSearchTrace = {
-              id: generateId(),
-              query: ev.arguments?.query ?? '',
-              person: ev.arguments?.person,
-              timeRange: ev.arguments?.time_range,
-              status: 'pending',
-            };
-            researchTraces.push(trace);
-            setStreamState({ phase: `Searching: ${trace.query}` });
-            updateLastAssistant(
-              convId,
-              accumulatedContent,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              [...researchTraces],
-              flushSources(),
-            );
-            useAppStore.getState().addLogEntry({
-              timestamp: Date.now(),
-              level: 'info',
-              category: 'tool',
-              message: `Search: "${trace.query}"${trace.person ? ` (person: ${trace.person})` : ''}`,
-            });
-          } else if (ev.type === 'search_result') {
-            const pending = [...researchTraces].reverse().find((t) => t.status === 'pending');
-            if (pending) {
-              pending.status = 'complete';
-              pending.numHits = ev.num_hits;
-              pending.topTitles = ev.top_titles;
-            }
-            if (ev.sources) {
-              for (const src of ev.sources) {
-                if (src && typeof src.ref === 'number' && !researchSourcesByRef.has(src.ref)) {
-                  researchSourcesByRef.set(src.ref, src);
-                }
-              }
-            }
-            updateLastAssistant(
-              convId,
-              accumulatedContent,
-              undefined,
-              undefined,
-              undefined,
-              undefined,
-              [...researchTraces],
-              flushSources(),
-            );
-          } else if (ev.type === 'synthesis') {
-            if (!ttftMs) ttftMs = Date.now() - startTime;
-            accumulatedContent += ev.text;
-            setStreamState({ content: accumulatedContent, phase: '' });
-            const now = Date.now();
-            if (now - lastFlush >= 80) {
-              updateLastAssistant(
-                convId,
-                accumulatedContent,
-                undefined,
-                undefined,
-                undefined,
-                undefined,
-                [...researchTraces],
-                flushSources(),
-              );
-              lastFlush = now;
-            }
-          } else if (ev.type === 'system_metrics') {
-            // Live GPU sample — feed straight to the System panel so Power
-            // (W) and Energy (kJ) tick up in real time as the agent runs.
-            useAppStore.getState().setLiveEnergy({
-              power_w: ev.power_w,
-              energy_j: ev.energy_j,
-              duration_s: ev.duration_s,
-            });
-          } else if (ev.type === 'error') {
-            // Backend setup/worker failure (Ollama down, planner model
-            // missing, KnowledgeStore locked, etc.). Without surfacing the
-            // message, the user sees only the generic "No response was
-            // generated" fallback and has no way to self-diagnose.
-            const msg = ev.message || 'Research failed (no detail provided)';
-            accumulatedContent = accumulatedContent
-              ? `${accumulatedContent}\n\n**Research stopped:** ${msg}`
-              : `**Research failed:** ${msg}`;
-            setStreamState({ content: accumulatedContent, phase: '' });
-            useAppStore.getState().addLogEntry({
-              timestamp: Date.now(),
-              level: 'error',
-              category: 'chat',
-              message: `Deep Research error: ${msg}`,
-            });
-            toast.error(msg, { duration: 8000 });
-          } else if (ev.type === 'done') {
-            if (ev.usage) {
-              usage = {
-                prompt_tokens: ev.usage.prompt_tokens ?? 0,
-                completion_tokens: ev.usage.completion_tokens ?? 0,
-                total_tokens:
-                  ev.usage.total_tokens ??
-                  (ev.usage.prompt_tokens ?? 0) +
-                    (ev.usage.completion_tokens ?? 0),
-              };
-              // Optimistically roll this research turn into the session
-              // counters so the Session panel updates the moment the
-              // stream finishes, regardless of how /v1/savings aggregates
-              // research telemetry server-side.
-              useAppStore.getState().incrementSavings(usage);
-            }
-            // Hold the final live numbers visible for a beat so the panel
-            // doesn't flash to 0 between the SSE close and the next
-            // /v1/telemetry/energy poll picking up the persisted record.
-            window.setTimeout(() => {
-              useAppStore.getState().setLiveEnergy(null);
-            }, 1500);
-            break;
-          }
-        }
-      } else {
       for await (const sseEvent of streamChat(
         { model: effectiveModel, messages: apiMessages, stream: true, temperature, max_tokens: maxTokens, mode: mamedMode },
         controller.signal,
@@ -422,7 +232,7 @@ export function InputArea() {
               tc.result = data.result;
             }
             setStreamState({
-              phase: 'Generating...',
+              phase: 'Yanıt hazırlanıyor...',
               activeToolCalls: [...toolCalls],
             });
             updateLastAssistant(convId, accumulatedContent, [...toolCalls]);
@@ -454,7 +264,6 @@ export function InputArea() {
           } catch {}
         }
       }
-      }
     } catch (err: any) {
       if (err.name === 'AbortError') {
         if (!accumulatedContent) accumulatedContent = '(Yanıt durduruldu)';
@@ -474,16 +283,16 @@ export function InputArea() {
       }
       const totalMs = Date.now() - startTime;
       const appState = useAppStore.getState();
-      const selectedOwner = appState.models.find((m) => m.id === selectedModel)?.owned_by;
+      const selectedOwner = appState.models.find((m) => m.id === effectiveModel)?.owned_by;
       const engineLabel = resolveChatEngine({
         routedEngine,
         serverEngine: appState.serverInfo?.engine,
-        selectedModel,
+        selectedModel: effectiveModel,
         selectedOwner,
       });
       const telemetry: MessageTelemetry = {
         engine: engineLabel,
-        model_id: selectedModel,
+        model_id: effectiveModel,
         total_ms: totalMs,
         ttft_ms: ttftMs,
         tokens_per_sec: usage?.completion_tokens
@@ -493,8 +302,6 @@ export function InputArea() {
         complexity_tier: complexity?.tier,
         suggested_max_tokens: complexity?.suggested_max_tokens,
       };
-      // audioMeta comes from the completion itself, above: the server sets it
-      // only when this run produced audio.
 
       updateLastAssistant(
         convId,
@@ -503,8 +310,6 @@ export function InputArea() {
         usage,
         telemetry,
         audioMeta,
-        researchTraces.length > 0 ? researchTraces : undefined,
-        researchSourcesByRef.size > 0 ? flushSources() : undefined,
       );
       if (timerRef.current) {
         clearInterval(timerRef.current);
@@ -517,15 +322,9 @@ export function InputArea() {
       });
       abortRef.current = null;
 
-      // Research path updates session counters optimistically from the
-      // `done` event's usage payload — re-fetching here would overwrite
-      // it with a potentially stale snapshot if the server's research
-      // telemetry hasn't been merged into /v1/savings yet.
-      if (!deepResearch) {
-        fetchSavings()
-          .then((data) => useAppStore.getState().setSavings(data))
-          .catch(() => {});
-      }
+      fetchSavings()
+        .then((data) => useAppStore.getState().setSavings(data))
+        .catch(() => {});
       void syncMamedModeFromServer();
     }
   }, [
@@ -540,7 +339,6 @@ export function InputArea() {
     updateLastAssistant,
     setStreamState,
     resetStream,
-    deepResearch,
     temperature,
     maxTokens,
   ]);
@@ -576,37 +374,6 @@ export function InputArea() {
 
   return (
     <div className="px-4 pb-4 pt-2" style={{ maxWidth: 'var(--chat-max-width)', margin: '0 auto', width: '100%' }}>
-      <div className="mb-2 flex flex-col gap-1">
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setDeepResearch(!deepResearch)}
-            disabled={streamState.isStreaming}
-            aria-pressed={deepResearch}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs transition-colors cursor-pointer disabled:cursor-default disabled:opacity-50"
-            style={{
-              background: deepResearch ? 'var(--color-accent-subtle)' : 'transparent',
-              border: `1px solid ${deepResearch ? 'var(--color-accent)' : 'var(--color-border)'}`,
-              color: deepResearch ? 'var(--color-accent)' : 'var(--color-text-tertiary)',
-            }}
-            title={deepResearch ? 'Derin Araştırma: açık' : 'Derin Araştırma: kapalı'}
-          >
-            <Search size={12} />
-            Derin Araştırma
-          </button>
-        </div>
-        {deepResearch && corpusSync.syncing && corpusSync.itemsSynced > 0 && (
-          <div
-            className="text-[11px] leading-snug"
-            style={{ color: 'var(--color-text-tertiary)' }}
-          >
-            <span key={corpusSync.itemsSynced} className="sync-bump" style={{ color: 'var(--color-text-secondary)' }}>
-              {corpusSync.itemsSynced.toLocaleString()}
-            </span>{' '}
-            öğe taranıyor — senkronizasyon sürüyor.
-          </div>
-        )}
-      </div>
       <div
         className="flex items-center gap-2 rounded-2xl px-4 py-3 transition-shadow"
         style={{

@@ -8,15 +8,10 @@ import {
   Search,
   PanelLeftClose,
   PanelLeft,
-  Cpu,
-  Rocket,
-  Bot,
   Sun,
   Moon,
   Monitor,
-  Loader2,
   ScrollText,
-  Database,
 } from 'lucide-react';
 import { ConversationList } from './ConversationList';
 import { useAppStore } from '../../lib/store';
@@ -30,10 +25,6 @@ export function Sidebar() {
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const createConversation = useAppStore((s) => s.createConversation);
   const selectedModel = useAppStore((s) => s.selectedModel);
-  const serverInfo = useAppStore((s) => s.serverInfo);
-  const setCommandPaletteOpen = useAppStore((s) => s.setCommandPaletteOpen);
-  const modelLoading = useAppStore((s) => s.modelLoading);
-  const deepResearch = useAppStore((s) => s.deepResearch);
 
   const settings = useAppStore((s) => s.settings);
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -55,11 +46,8 @@ export function Sidebar() {
   const navItems = [
     { path: '/', icon: MessageSquare, label: 'Sohbet' },
     { path: '/dashboard', icon: BarChart3, label: 'Panel' },
-    { path: '/data-sources', icon: Database, label: 'Veri Kaynakları' },
-    { path: '/agents', icon: Bot, label: 'Ajanlar' },
     { path: '/logs', icon: ScrollText, label: 'Kayıtlar' },
     { path: '/settings', icon: Settings, label: 'Ayarlar' },
-    { path: '/get-started', icon: Rocket, label: 'Başlangıç' },
   ];
 
   return (
@@ -128,48 +116,6 @@ export function Sidebar() {
               </button>
             </div>
           </div>
-
-          {/* Model badge */}
-          <button
-            onClick={() => setCommandPaletteOpen(true)}
-            className="mx-3 mb-2 flex items-center gap-2 px-3 py-2 rounded-lg text-xs transition-colors cursor-pointer"
-            style={{
-              background: 'var(--color-bg-secondary)',
-              color: 'var(--color-text-secondary)',
-              border: '1px solid var(--color-border)',
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.background = 'var(--color-bg-tertiary)')}
-            onMouseLeave={(e) => (e.currentTarget.style.background = 'var(--color-bg-secondary)')}
-          >
-            {modelLoading ? (
-              <Loader2 size={14} className="animate-spin" style={{ color: 'var(--color-accent)' }} />
-            ) : (
-              <Cpu size={14} />
-            )}
-            <div className="flex-1 min-w-0">
-              <span
-                className="truncate block text-left"
-                style={{ color: deepResearch ? 'var(--color-accent)' : 'var(--color-text)' }}
-              >
-                {deepResearch
-                  ? 'Derin Araştırma'
-                  : selectedModel || serverInfo?.model || 'Model seç'}
-              </span>
-              {modelLoading && (
-                <span className="text-[10px] block text-left" style={{ color: 'var(--color-accent)' }}>
-                  Model yükleniyor...
-                </span>
-              )}
-            </div>
-            {!modelLoading && (
-              <kbd
-                className="text-[10px] px-1.5 py-0.5 rounded font-mono"
-                style={{ background: 'var(--color-bg-tertiary)', color: 'var(--color-text-tertiary)' }}
-              >
-                ⌘K
-              </kbd>
-            )}
-          </button>
 
           {/* Search */}
           <div className="px-3 mb-2">

@@ -1,4 +1,5 @@
 import { Zap, Scale, Brain, Sparkles, Mic, Volume2, VolumeX } from 'lucide-react';
+import { toast } from 'sonner';
 import { useAppStore } from '../../lib/store';
 import type { MamedModeId } from '../../lib/api';
 
@@ -38,13 +39,15 @@ const MODE_BUTTONS: Array<{
 
 interface ModeBarProps {
   wakeListening?: boolean;
+  wakeSupported?: boolean;
 }
 
-export function ModeBar({ wakeListening }: ModeBarProps) {
+export function ModeBar({ wakeListening, wakeSupported = true }: ModeBarProps) {
   const mamedMode = useAppStore((s) => s.mamedMode);
   const mamedAutoRoute = useAppStore((s) => s.mamedAutoRoute);
   const wakeWordEnabled = useAppStore((s) => s.wakeWordEnabled);
   const voiceOutputEnabled = useAppStore((s) => s.settings.voiceOutputEnabled);
+  const sidebarOpen = useAppStore((s) => s.sidebarOpen);
   const setMamedMode = useAppStore((s) => s.setMamedMode);
   const setMamedAutoRoute = useAppStore((s) => s.setMamedAutoRoute);
   const setWakeWordEnabled = useAppStore((s) => s.setWakeWordEnabled);
@@ -52,9 +55,28 @@ export function ModeBar({ wakeListening }: ModeBarProps) {
 
   const activeCfg = MODE_BUTTONS.find((m) => m.id === mamedMode) ?? MODE_BUTTONS[1];
 
+  const handleWakeWordToggle = () => {
+    if (!wakeSupported && !wakeWordEnabled) {
+      toast.warning(
+        'Bu tarayıcı "Mamed Uyan" sesli uyandırmayı desteklemiyor (Chrome veya Edge kullanın).',
+        { duration: 6000 },
+      );
+      return;
+    }
+    setWakeWordEnabled(!wakeWordEnabled);
+  };
+
+  const wakeTitle = !wakeSupported
+    ? 'Bu tarayıcıda sesli uyandırma desteklenmiyor (Chrome/Edge gerekir)'
+    : wakeListening
+      ? '"Mamed" veya "Mamed uyan" dinleniyor — kapatmak için tıkla'
+      : wakeWordEnabled
+        ? 'Sesli uyandırma aktif (mikrofon kaydı sırasında duraklatılır)'
+        : '"Mamed" veya "Mamed uyan" sesli uyandırma dinlemesi';
+
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 shrink-0"
+      className={`flex flex-wrap items-center justify-between gap-2 py-2 pr-14 shrink-0 ${sidebarOpen ? 'pl-3' : 'pl-14'}`}
       style={{
         borderBottom: `2px solid color-mix(in srgb, ${activeCfg.color} 45%, var(--color-border))`,
         background: `linear-gradient(90deg, color-mix(in srgb, ${activeCfg.color} 9%, transparent), transparent 65%)`,
@@ -118,13 +140,15 @@ export function ModeBar({ wakeListening }: ModeBarProps) {
 
         <button
           type="button"
-          onClick={() => setWakeWordEnabled(!wakeWordEnabled)}
-          title='"Mamed" veya "Mamed uyan" sesli uyandırma dinlemesi'
+          onClick={handleWakeWordToggle}
+          title={wakeTitle}
+          aria-pressed={wakeWordEnabled}
           className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer shrink-0"
           style={{
             background: wakeWordEnabled ? 'color-mix(in srgb, #10b981 16%, transparent)' : 'transparent',
             color: wakeWordEnabled ? '#10b981' : 'var(--color-text-tertiary)',
             border: `1px solid ${wakeWordEnabled ? '#10b981' : 'var(--color-border)'}`,
+            opacity: wakeSupported ? 1 : 0.65,
           }}
         >
           <Mic size={13} className={wakeListening ? 'animate-pulse' : ''} />

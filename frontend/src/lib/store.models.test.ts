@@ -14,11 +14,11 @@ class MemoryStorage {
   }
 }
 
-const model = (id: string): ModelInfo => ({
+const model = (id: string, owned_by = 'openjarvis'): ModelInfo => ({
   id,
   object: 'model',
   created: 0,
-  owned_by: 'openjarvis',
+  owned_by,
 });
 
 beforeEach(() => {
@@ -33,32 +33,54 @@ afterEach(() => {
 });
 
 describe('setModels', () => {
-  it('does not select an embedding-only model', async () => {
+  it('defaults to gemini-3.5-flash and ignores embedding-only models', async () => {
     const { useAppStore } = await import('./store');
 
     useAppStore.getState().setModels([model('nomic-embed-text')]);
 
-    expect(useAppStore.getState().selectedModel).toBe('');
+    expect(useAppStore.getState().selectedModel).toBe('gemini-3.5-flash');
   });
 
-  it('clears a missing selection when no chat fallback exists', async () => {
+  it('never overwrites selectedModel with bigcode/starcoder2-15b', async () => {
     const { useAppStore } = await import('./store');
-    useAppStore.getState().setSelectedModel('deleted-chat-model');
+    useAppStore.getState().setSelectedModel('gemini-3.5-flash');
 
-    useAppStore.getState().setModels([model('nomic-embed-text')]);
+    useAppStore.getState().setModels([model('bigcode/starcoder2-15b', 'nim')]);
 
-    expect(useAppStore.getState().selectedModel).toBe('');
+    expect(useAppStore.getState().selectedModel).toBe('gemini-3.5-flash');
   });
 
-  it('replaces an embedding selection with an available chat model', async () => {
+  it('restores active Mamed mode model when selectedModel was starcoder or empty', async () => {
+    const { useAppStore } = await import('./store');
+    useAppStore.setState({
+      mamedMode: 'fast',
+      mamedModesMeta: {
+        fast: {
+          id: 'fast',
+          label: 'Hızlı Mod',
+          short_label: 'Hızlı',
+          description: 'Hızlı mod',
+          model: 'gemini-3.5-flash-lite',
+          color: '#10b981',
+        },
+      },
+      selectedModel: 'bigcode/starcoder2-15b',
+    });
+
+    useAppStore.getState().setModels([model('bigcode/starcoder2-15b', 'nim')]);
+
+    expect(useAppStore.getState().selectedModel).toBe('gemini-3.5-flash-lite');
+  });
+
+  it('replaces an embedding selection with active Mamed mode model instead of starcoder', async () => {
     const { useAppStore } = await import('./store');
     useAppStore.getState().setSelectedModel('all-minilm:latest');
 
     useAppStore.getState().setModels([
       model('all-minilm:latest'),
-      model('qwen3.5:4b'),
+      model('bigcode/starcoder2-15b', 'nim'),
     ]);
 
-    expect(useAppStore.getState().selectedModel).toBe('qwen3.5:4b');
+    expect(useAppStore.getState().selectedModel).toBe('gemini-3.5-flash');
   });
 });

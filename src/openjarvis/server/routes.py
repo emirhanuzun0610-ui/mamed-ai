@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import uuid
 import weakref
@@ -1264,6 +1265,97 @@ async def _handle_stream(
     )
 
 
+def _collect_engine_keys(engine: Any) -> set[str]:
+    """Return engine identifiers present across wrapper and MultiEngine layers."""
+    from openjarvis.engine.multi import MultiEngine
+    from openjarvis.security.guardrails import GuardrailsEngine
+    from openjarvis.telemetry.instrumented_engine import InstrumentedEngine
+
+    keys: set[str] = set()
+    stack = [engine]
+    visited: set[int] = set()
+    while stack:
+        current = stack.pop()
+        if current is None or id(current) in visited:
+            continue
+        visited.add(id(current))
+        if isinstance(current, MultiEngine):
+            for key, sub_engine in current._engines:
+                if isinstance(key, str) and key:
+                    keys.add(key.lower())
+                stack.append(sub_engine)
+        elif isinstance(current, InstrumentedEngine):
+            stack.append(current._inner)
+        elif isinstance(current, GuardrailsEngine):
+            stack.append(current._engine)
+        else:
+            engine_id = getattr(current, "engine_id", None)
+            if isinstance(engine_id, str) and engine_id:
+                keys.add(engine_id.lower())
+            if getattr(current, "is_cloud", False) is True:
+                keys.add("cloud")
+    return keys
+
+
+def _resolve_mamed_gemini_models(
+    request: Request,
+    engine: Any,
+    all_ids: list[str],
+    active_model: str,
+) -> list[str]:
+    """Return Mamed's configured Gemini models when Gemini/cloud mode is active.
+
+    Prevents ``is_cloud_model()`` filtering in ``/v1/models`` from dropping
+    Mamed's Gemini defaults (e.g. ``gemini-3.5-flash``) and leaving an NVIDIA
+    NIM entry like ``bigcode/starcoder2-15b`` as the first selectable model.
+    """
+    engine_name = (getattr(request.app.state, "engine_name", "") or "").strip().lower()
+    engine_keys = _collect_engine_keys(engine)
+    has_gemini_model = active_model.startswith("gemini-") or any(
+        isinstance(m, str) and m.startswith("gemini-") for m in all_ids
+    )
+    has_cloud_engine = engine_name == "cloud" or "cloud" in engine_keys
+    env_standard = os.environ.get("MAMED_STANDARD_MODEL", "").strip()
+    env_fast = os.environ.get("MAMED_FAST_MODEL", "").strip()
+    has_gemini_key = bool(
+        os.environ.get("GEMINI_API_KEY", "").strip()
+        or os.environ.get("GOOGLE_API_KEY", "").strip()
+    )
+
+    gemini_active = (
+        has_gemini_model
+        or has_cloud_engine
+        or bool(env_standard)
+        or bool(env_fast)
+        or (
+            has_gemini_key
+            and (
+                not active_model
+                or "bigcode/starcoder2-15b" in all_ids
+                or engine_name == "multi"
+            )
+        )
+    )
+    if not gemini_active:
+        return []
+
+    standard_model = env_standard or "gemini-3.5-flash"
+    fast_model = env_fast or "gemini-3.5-flash-lite"
+
+    candidates: list[str] = []
+    if active_model and active_model.startswith("gemini-"):
+        candidates.append(active_model)
+    candidates.extend([standard_model, fast_model])
+
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for mid in candidates:
+        if mid and mid not in seen:
+            seen.add(mid)
+            ordered.append(mid)
+    return ordered
+
+
 @router.get("/v1/models")
 async def list_models(request: Request) -> ModelListResponse:
     """List selectable engine models for the installed-model picker.
@@ -1288,7 +1380,15 @@ async def list_models(request: Request) -> ModelListResponse:
         or _engine_key_for_model(engine, m) in ("litellm", "nim")
         or _local_engine_advertises(engine, m, known_models=known_models)
     ]
-    if not model_ids:
+
+    active_model = (getattr(request.app.state, "model", "") or "").strip()
+    mamed_gemini_models = _resolve_mamed_gemini_models(
+        request,
+        engine,
+        all_ids,
+        active_model,
+    )
+    if not model_ids and not mamed_gemini_models:
         model_ids = await list_local_models()
 
     # Keep embed-only models out of the chat model picker. They still work for
@@ -1300,19 +1400,26 @@ async def list_models(request: Request) -> ModelListResponse:
     # chatModels[0] when it has no stored preference, so without this the
     # picker lands on whatever the engine happens to list first (e.g. a 1B
     # model) instead of [intelligence] default_model.
-    active_model = getattr(request.app.state, "model", "")
     if active_model and active_model in model_ids:
         model_ids = [active_model] + [m for m in model_ids if m != active_model]
+
+    mamed_set = set(mamed_gemini_models)
+    if mamed_gemini_models:
+        model_ids = mamed_gemini_models + [m for m in model_ids if m not in mamed_set]
+
+    def _owned_by(mid: str) -> str:
+        if mid in mamed_set:
+            return "google"
+        owner = _engine_key_for_model(engine, mid)
+        if owner in ("litellm", "nim"):
+            return owner
+        return "openjarvis"
 
     return ModelListResponse(
         data=[
             ModelObject(
                 id=mid,
-                owned_by=(
-                    _engine_key_for_model(engine, mid)
-                    if _engine_key_for_model(engine, mid) in ("litellm", "nim")
-                    else "openjarvis"
-                ),
+                owned_by=_owned_by(mid),
             )
             for mid in model_ids
         ],

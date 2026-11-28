@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import json
 import logging
+import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -998,12 +999,71 @@ async def learning_policy(request: Request):
 speech_router = APIRouter(prefix="/v1/speech", tags=["speech"])
 
 
+def _is_speech_backend_healthy(backend: Any) -> tuple[bool, Optional[str]]:
+    """Birincil STT arka ucunun sağlıklı olup olmadığını kontrol eder."""
+    health_fn = getattr(backend, "health", None)
+    if not callable(health_fn):
+        return True, None
+    try:
+        healthy = bool(health_fn())
+    except Exception as exc:
+        logger.exception("Speech health check failed")
+        return False, str(exc)
+    if healthy:
+        return True, None
+    reason = None
+    last_error = getattr(backend, "last_error", None)
+    if callable(last_error):
+        reason = last_error()
+    return False, reason
+
+
+def _get_gemini_stt_fallback(request: Request):
+    """GEMINI_API_KEY tanımlıysa önbelleğe alınmış hafif Gemini STT arka ucunu döndürür."""
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        return None
+    from openjarvis.server.gemini_stt import GeminiSpeechBackend
+
+    cached = getattr(request.app.state, "_gemini_stt_fallback", None)
+    if isinstance(cached, GeminiSpeechBackend) and cached._resolve_api_key() == api_key:
+        return cached
+    backend = GeminiSpeechBackend()
+    request.app.state._gemini_stt_fallback = backend
+    return backend
+
+
+def _detect_audio_extension(audio_file: Any) -> str:
+    """Yüklenen ses dosyasının uzantısını dosya adı veya Content-Type üzerinden çözer."""
+    filename = getattr(audio_file, "filename", None) or "audio.wav"
+    if "." in filename:
+        return filename.rsplit(".", 1)[-1]
+    content_type = (getattr(audio_file, "content_type", "") or "").lower()
+    if "webm" in content_type:
+        return "webm"
+    if "ogg" in content_type or "opus" in content_type:
+        return "ogg"
+    if "mpeg" in content_type or "mp3" in content_type:
+        return "mp3"
+    if "mp4" in content_type or "m4a" in content_type:
+        return "m4a"
+    return "wav"
+
+
 @speech_router.post("/transcribe")
 async def transcribe_speech(request: Request):
     """Transcribe uploaded audio to text."""
     backend = getattr(request.app.state, "speech_backend", None)
     if backend is None:
-        raise HTTPException(status_code=501, detail="Ses tanıma motoru yapılandırılmadı")
+        backend = _get_gemini_stt_fallback(request)
+        if backend is None:
+            raise HTTPException(status_code=501, detail="Ses tanıma motoru yapılandırılmadı")
+    else:
+        healthy, _ = _is_speech_backend_healthy(backend)
+        if not healthy:
+            fallback = _get_gemini_stt_fallback(request)
+            if fallback is not None:
+                backend = fallback
 
     form = await request.form()
     audio_file = form.get("file")
@@ -1022,9 +1082,7 @@ async def transcribe_speech(request: Request):
         else {}
     )
 
-    # Detect format from filename
-    filename = getattr(audio_file, "filename", "audio.wav")
-    ext = filename.rsplit(".", 1)[-1] if "." in filename else "wav"
+    ext = _detect_audio_extension(audio_file)
 
     try:
         result = await asyncio.to_thread(
@@ -1053,23 +1111,29 @@ async def transcribe_speech(request: Request):
 async def speech_health(request: Request):
     """Check if a speech backend is available."""
     backend = getattr(request.app.state, "speech_backend", None)
+    if backend is not None:
+        available, reason = _is_speech_backend_healthy(backend)
+        if available:
+            return {
+                "available": True,
+                "backend": backend.backend_id,
+            }
+    else:
+        available = False
+        reason = None
+
+    fallback = _get_gemini_stt_fallback(request)
+    if fallback is not None and fallback.health():
+        return {
+            "available": True,
+            "backend": fallback.backend_id,
+        }
+
     if backend is None:
         return {"available": False, "reason": "No speech backend configured"}
-    try:
-        available = backend.health()
-        reason = None
-    except Exception as exc:
-        logger.exception("Speech health check failed")
-        available = False
-        reason = str(exc)
-
-    if not available and reason is None:
-        last_error = getattr(backend, "last_error", None)
-        if callable(last_error):
-            reason = last_error()
 
     return {
-        "available": available,
+        "available": False,
         "backend": backend.backend_id,
         **({"reason": reason} if reason else {}),
     }

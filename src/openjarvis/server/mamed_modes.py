@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -22,12 +23,114 @@ _STATE_LOCK = threading.RLock()
 
 _TR_MAP = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 
+_LEADING_WAKE_RE = re.compile(
+    r"^(?:(?:hey|merhaba|selam|alo)(?:[,.:;!\s-]+))?"
+    r"(?:mamed|memed)(?![’'a-zA-ZçğıöşüÇĞİÖŞÜ])"
+    r"(?:[,.:;!\s-]+uyan(?![’'a-zA-ZçğıöşüÇĞİÖŞÜ]))?"
+    r"(?:[?,.:;!\s-]+|$)",
+    re.IGNORECASE,
+)
+
+_TRAILING_WAKE_RE = re.compile(
+    r"(?:[,.:;!\s-]+|^)(?:mamed|memed)(?![’'a-zA-ZçğıöşüÇĞİÖŞÜ])"
+    r"(?:[,.:;!\s-]+uyan(?![’'a-zA-ZçğıöşüÇĞİÖŞÜ]))?[,.:;!\s-]*$",
+    re.IGNORECASE,
+)
+
+_NON_COMMAND_GUARD_RE = re.compile(
+    r"\b(?:gecme|gecmeyelim|alma|almayalim|acma|acmayalim|kapatma|"
+    r"istemiyorum|gecince|alinca|nedir|nasil|neden|niye|"
+    r"ne\s+demek|ne\s+ise\s+yarar|farki\s+ne|hangisi)\b"
+)
+
+_POLITE_QUESTION_RE = re.compile(r"\b(?:misin|musun|misiniz|musunuz)\b")
+
+_WAKE_ONLY_REMAINDERS = frozenset(
+    {"", "buradayim", "merhaba", "selam", "hey", "hazir misin", "orada misin", "dinliyor musun"}
+)
+
+_AUTO_ROUTE_ENABLE_RE = re.compile(
+    r"\b(?:otomatik|oto)\s+(?:karmasiklik\s+)?"
+    r"(?:mod(?:u(?:na|nu)?|a)?|yonlendirme(?:yi|ye)?|secim(?:i|e)?)\s*"
+    r"(?:ac|acar\s+misin|acabilir\s+misin|gec|gecer\s+misin|gecebilir\s+misin|gecelim|"
+    r"al|alir\s+misin|alabilir\s+misin|aktif(?:\s+et)?|etkinlestir|baslat|kullan|sec|ayarla)\b"
+    r"|\botomatig(?:i\s+ac|e\s+(?:gec|al))\b"
+)
+
+_AUTO_ROUTE_DISABLE_RE = re.compile(
+    r"\b(?:otomatik|oto)\s+(?:karmasiklik\s+)?"
+    r"(?:mod(?:u(?:nu|ndan)?|dan)?|yonlendirme(?:yi|den)?|secim(?:i|den)?)\s*"
+    r"(?:kapat|kapatir\s+misin|kapatabilir\s+misin|durdur|devre\s+disi(?:\s+birak)?|"
+    r"cik|iptal(?:\s+et)?|sonlandir)\b"
+    r"|\botomatigi\s+(?:kapat|durdur)\b"
+    r"|\bmanuel\s+mod(?:a\s+(?:gec|al|don)|u\s+ac)?\b"
+)
+
+_MODE_VOICE_SPEC: tuple[tuple[ModeId, tuple[str, ...], tuple[str, ...], str], ...] = (
+    ("fast", ("hizli", "basit"), ("hizliya", "basite"), "Hızlı Mod etkinleştirildi."),
+    ("standard", ("dengeli", "standart", "normal"), ("dengeliye", "standarta", "normale"), "Dengeli Mod etkinleştirildi."),
+    ("deep", ("derin", "gelismis", "karmasik"), ("derine", "gelismise"), "Derin Mod etkinleştirildi."),
+)
+
+_SWITCH_INTENT_VERBS = (
+    r"gec|gecer\s+misin|gecebilir\s+misin|gecelim|gecmek\s+istiyorum|"
+    r"al|alir\s+misin|alabilir\s+misin|almak\s+istiyorum|"
+    r"ac|acar\s+misin|acabilir\s+misin|acmak\s+istiyorum|"
+    r"aktif(?:\s+et)?|etkinlestir|don|ayarla|sec|calistir"
+)
+
+_STATUS_QUESTION_RE = re.compile(r"\b(?:mi|miyim|miyiz|midir|mu|mudur)\b")
+
+_COMPILED_MODE_PATTERNS: tuple[tuple[ModeId, re.Pattern[str], frozenset[str], str], ...] = tuple(
+    (
+        mode_id,
+        re.compile(
+            rf"\b(?:{'|'.join(keywords)})\s+mod(?:u(?:na|nu)?|a)?\s+(?:{_SWITCH_INTENT_VERBS})\b"
+            rf"|\b(?:{'|'.join(datives)})\s+(?:{_SWITCH_INTENT_VERBS}|cek)\b"
+            rf"|\bmod(?:u|unu)?\s+(?:{'|'.join(keywords)}|{'|'.join(datives)})\s+(?:yap|cevir|cek|ayarla|et|sec)\b"
+        ),
+        frozenset(f"{kw} mod" for kw in keywords),
+        reply,
+    )
+    for mode_id, keywords, datives, reply in _MODE_VOICE_SPEC
+)
+
+_FILLER_TOKENS = frozenset({"lutfen", "simdi", "bana", "beni", "hadi", "hemen", "artik"})
+
 
 def _normalize_tr(text: str) -> str:
+    if not text:
+        return ""
     ascii_text = text.translate(_TR_MAP).lower()
-    return "".join(
+    stripped = "".join(
         ch for ch in unicodedata.normalize("NFKD", ascii_text) if not unicodedata.combining(ch)
-    ).strip()
+    )
+    return re.sub(r"\s+", " ", stripped).strip()
+
+
+def strip_wake_prefix(text: str) -> str:
+    """Mesaj başındaki Mamed/Memed uyandırma öneklerini temizler."""
+    if not text:
+        return ""
+    cleaned = text.strip()
+    while cleaned:
+        updated = _LEADING_WAKE_RE.sub("", cleaned, count=1)
+        if updated == cleaned:
+            break
+        cleaned = updated.lstrip(" ,.:;!?-\t\r\n").strip()
+    return cleaned
+
+
+def is_wake_only_phrase(text: str) -> bool:
+    """İfadenin yalnızca Mamed uyandırma veya karşılama cümlesi olup olmadığını döndürür."""
+    if not text or not text.strip():
+        return False
+    stripped = strip_wake_prefix(text)
+    if stripped == text.strip():
+        return False
+    remainder = re.sub(r"[^\w\s]", " ", _normalize_tr(stripped))
+    remainder = re.sub(r"\s+", " ", remainder).strip()
+    return remainder in _WAKE_ONLY_REMAINDERS
 
 
 def _mode_definitions() -> Dict[ModeId, Dict[str, Any]]:
@@ -142,32 +245,56 @@ def set_mode_state(
     return get_mode_state()
 
 
+def _clean_voice_command(text: str) -> str:
+    """Uyandırma önek/soneklerini ve noktalama işaretlerini temizler."""
+    stripped = strip_wake_prefix(text)
+    stripped = _TRAILING_WAKE_RE.sub("", stripped).strip(" ,.:;!?-\t\r\n")
+    norm = _normalize_tr(stripped)
+    norm = re.sub(r"[^\w\s]", " ", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    return re.sub(r"^uyan\b\s*", "", norm).strip()
+
+
 def detect_mode_voice_command(text: str) -> Optional[Dict[str, Any]]:
     """Türkçe sesli/yazılı mod değiştirme komutlarını tanır."""
-    norm = _normalize_tr(text)
-    if not norm:
+    cleaned = _clean_voice_command(text)
+    if not cleaned or len(cleaned) > 80:
+        return None
+    if _NON_COMMAND_GUARD_RE.search(cleaned):
+        return None
+    if _STATUS_QUESTION_RE.search(cleaned) and not _POLITE_QUESTION_RE.search(cleaned):
         return None
 
-    # Otomatik yönlendirme komutları
-    if any(k in norm for k in ("otomatik yonlendirmeyi ac", "otomatik modu ac", "oto modu ac")):
-        return {"auto_route": True, "reply": "Otomatik karmaşıklık yönlendirmesi açıldı."}
-    if any(k in norm for k in ("otomatik yonlendirmeyi kapat", "otomatik modu kapat", "oto modu kapat")):
+    compact_tokens = [tok for tok in cleaned.split() if tok not in _FILLER_TOKENS]
+    compact = " ".join(compact_tokens)
+    if not compact:
+        return None
+
+    # Otomatik yönlendirme komutları (önce kontrol edilir)
+    if _AUTO_ROUTE_DISABLE_RE.search(cleaned) or compact in {
+        "otomatik kapali",
+        "oto kapali",
+        "manuel mod",
+    }:
         return {"auto_route": False, "reply": "Otomatik karmaşıklık yönlendirmesi kapatıldı."}
 
-    is_switch_intent = any(
-        w in norm for w in ("moda gec", "modu ac", "moduna gec", "mod aktif", "moda al")
-    ) or norm in ("hizli mod", "basit mod", "dengeli mod", "standart mod", "derin mod", "gelismis mod")
+    if _AUTO_ROUTE_ENABLE_RE.search(cleaned) or compact in {
+        "otomatik mod",
+        "oto mod",
+        "otomatik yonlendirme",
+        "oto yonlendirme",
+    }:
+        return {"auto_route": True, "reply": "Otomatik karmaşıklık yönlendirmesi açıldı."}
 
-    if not is_switch_intent:
-        return None
+    # Açık mod değiştirme komutları (Hızlı / Dengeli / Derin)
+    for mode_id, mode_intent_re, bare_phrases, reply in _COMPILED_MODE_PATTERNS:
+        if mode_intent_re.search(cleaned) or compact in bare_phrases:
+            return {"mode": mode_id, "reply": reply}
 
-    if any(k in norm for k in ("hizli", "basit")):
-        return {"mode": "fast", "reply": "Hızlı Mod etkinleştirildi."}
-    if any(k in norm for k in ("dengeli", "standart", "normal")):
-        return {"mode": "standard", "reply": "Dengeli Mod etkinleştirildi."}
-    if any(k in norm for k in ("derin", "gelismis", "karmasik")):
-        return {"mode": "deep", "reply": "Derin Mod etkinleştirildi."}
     return None
+
+
+detect_voice_mode_command = detect_mode_voice_command
 
 
 _DEEP_KEYWORDS = (
@@ -179,12 +306,17 @@ _DEEP_KEYWORDS = (
 
 def auto_route_mode(text: str) -> ModeId:
     """Mesaj karmaşıklığına göre otomatik mod seçer."""
-    norm = _normalize_tr(text)
+    if is_wake_only_phrase(text):
+        return "fast"
+    stripped = strip_wake_prefix(text)
+    norm = _normalize_tr(stripped or text)
     if not norm:
         return "standard"
     if len(norm) > 220 or "```" in text or any(k in norm for k in _DEEP_KEYWORDS):
         return "deep"
-    if len(norm) <= 45 and "?" not in norm or norm.startswith(("selam", "merhaba", "gunaydin", "saat kac", "nasilsin")):
+    if (len(norm) <= 45 and "?" not in norm) or norm.startswith(
+        ("selam", "merhaba", "gunaydin", "saat kac", "nasilsin", "buradayim")
+    ):
         return "fast"
     return "standard"
 
@@ -288,6 +420,15 @@ def resolve_effective_mode(
     else:
         chosen = state["mode"]
     selected_cfg = dict(modes[chosen])
+    if is_wake_only_phrase(user_text):
+        wake_note = (
+            "UYANDIRMA KARŞILAMASI: Kullanıcı yalnızca seni uyandırdı. "
+            "Kısa, doğal, sesli okumaya uygun tek veya en fazla iki cümlelik Türkçe karşılama ver."
+        )
+        base_addendum = selected_cfg.get("system_addendum") or ""
+        selected_cfg["system_addendum"] = f"{base_addendum}\n\n{wake_note}".strip()
+        return chosen, selected_cfg, None
+
     campus_ctx = build_campus_live_context()
     if campus_ctx:
         selected_cfg["system_addendum"] = (selected_cfg.get("system_addendum") or "") + campus_ctx
@@ -323,8 +464,11 @@ __all__ = [
     "ModeId",
     "auto_route_mode",
     "detect_mode_voice_command",
+    "detect_voice_mode_command",
     "get_mode_state",
+    "is_wake_only_phrase",
     "mamed_router",
     "resolve_effective_mode",
     "set_mode_state",
+    "strip_wake_prefix",
 ]

@@ -3,21 +3,21 @@ import { Bell, CheckCircle, ChevronDown, ChevronUp, Clock, XCircle } from 'lucid
 import { approveAction, denyAction, fetchPendingApprovals } from '../lib/api';
 import type { PendingApproval } from '../lib/api';
 
-const TIER_STYLES: Record<string, { label: string; color: string; bg: string }> = {
-  trivial: { label: 'Trivial', color: 'var(--color-text-secondary)', bg: 'color-mix(in srgb, var(--color-text-secondary) 10%, transparent)' },
-  low:     { label: 'Low',     color: '#3b82f6',                    bg: 'rgba(59,130,246,0.12)' },
-  medium:  { label: 'Medium',  color: 'var(--color-warning)',       bg: 'color-mix(in srgb, var(--color-warning) 12%, transparent)' },
-  high:    { label: 'High',    color: 'var(--color-error)',         bg: 'color-mix(in srgb, var(--color-error) 12%, transparent)' },
+export const TIER_STYLES: Record<string, { label: string; color: string; bg: string }> = {
+  trivial: { label: 'Önemsiz', color: 'var(--color-text-secondary)', bg: 'color-mix(in srgb, var(--color-text-secondary) 10%, transparent)' },
+  low:     { label: 'Düşük',   color: '#3b82f6',                    bg: 'rgba(59,130,246,0.12)' },
+  medium:  { label: 'Orta',    color: 'var(--color-warning)',       bg: 'color-mix(in srgb, var(--color-warning) 12%, transparent)' },
+  high:    { label: 'Yüksek',  color: 'var(--color-error)',         bg: 'color-mix(in srgb, var(--color-error) 12%, transparent)' },
 };
 
-function timeAgo(iso: string): string {
+export function timeAgo(iso: string): string {
   const diff = Date.now() - new Date(iso).getTime();
   const m = Math.floor(diff / 60000);
-  if (m < 1) return 'just now';
-  if (m < 60) return `${m}m ago`;
+  if (!Number.isFinite(diff) || m < 1) return 'az önce';
+  if (m < 60) return `${m} dk önce`;
   const h = Math.floor(m / 60);
-  if (h < 24) return `${h}h ago`;
-  return `${Math.floor(h / 24)}d ago`;
+  if (h < 24) return `${h} sa önce`;
+  return `${Math.floor(h / 24)} gün önce`;
 }
 
 export function ApprovalBell() {
@@ -31,7 +31,7 @@ export function ApprovalBell() {
     try {
       setApprovals(await fetchPendingApprovals());
     } catch {
-      // backend may not be running yet
+      // Sunucu henüz hazır olmayabilir
     }
   }, []);
 
@@ -75,13 +75,14 @@ export function ApprovalBell() {
   const count = approvals.length;
 
   return (
-    <div ref={containerRef} className="fixed top-2 right-12 z-40">
-      {/* Bell trigger */}
+    <div ref={containerRef} className="fixed top-2 right-3 z-40">
+      {/* Onay zili tetikleyicisi */}
       <button
+        type="button"
         onClick={() => setOpen(o => !o)}
         className="relative p-2 rounded-lg transition-colors cursor-pointer"
-        title="Agent approvals"
-        aria-label="Agent approvals"
+        title="Ajan onayları"
+        aria-label="Ajan onayları"
         style={{
           color: count > 0 ? 'var(--color-text)' : 'var(--color-text-secondary)',
           background: open
@@ -102,18 +103,18 @@ export function ApprovalBell() {
         )}
       </button>
 
-      {/* Dropdown */}
+      {/* Açılır liste */}
       {open && (
         <div
           className="absolute right-0 top-full mt-1 rounded-xl shadow-2xl overflow-hidden flex flex-col"
           style={{
-            width: '340px',
+            width: 'min(340px, calc(100vw - 24px))',
             maxHeight: '500px',
             background: 'var(--color-bg-secondary)',
             border: '1px solid var(--color-border)',
           }}
         >
-          {/* Header */}
+          {/* Başlık */}
           <div
             className="flex items-center justify-between px-4 py-3 shrink-0"
             style={{ borderBottom: '1px solid var(--color-border)' }}
@@ -121,7 +122,7 @@ export function ApprovalBell() {
             <div className="flex items-center gap-2">
               <Bell size={13} style={{ color: 'var(--color-accent)' }} />
               <span className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
-                Agent Approvals
+                Onaylar ve Bildirimler
               </span>
             </div>
             {count > 0 && (
@@ -132,18 +133,18 @@ export function ApprovalBell() {
                   color: 'var(--color-error)',
                 }}
               >
-                {count} pending
+                {count} bekliyor
               </span>
             )}
           </div>
 
-          {/* Body */}
+          {/* İçerik */}
           <div className="overflow-y-auto flex-1">
             {count === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 gap-2">
                 <CheckCircle size={26} style={{ color: 'var(--color-text-secondary)', opacity: 0.35 }} />
                 <span className="text-sm" style={{ color: 'var(--color-text-secondary)' }}>
-                  No pending approvals
+                  Bekleyen onay yok
                 </span>
               </div>
             ) : (
@@ -161,7 +162,7 @@ export function ApprovalBell() {
                       borderBottom: idx < count - 1 ? '1px solid var(--color-border)' : 'none',
                     }}
                   >
-                    {/* Row 1: action type + tier + time */}
+                    {/* Satır 1: işlem türü + risk düzeyi + zaman */}
                     <div className="flex items-center justify-between mb-1.5">
                       <span
                         className="text-[11px] font-mono font-semibold"
@@ -186,7 +187,7 @@ export function ApprovalBell() {
                       </div>
                     </div>
 
-                    {/* Description */}
+                    {/* Açıklama */}
                     <p
                       className="text-[13px] mb-2.5 leading-snug"
                       style={{ color: 'var(--color-text)' }}
@@ -194,9 +195,10 @@ export function ApprovalBell() {
                       {action.description}
                     </p>
 
-                    {/* Expandable payload */}
+                    {/* Genişletilebilir yük */}
                     {hasPayload && (
                       <button
+                        type="button"
                         className="flex items-center gap-1 text-[11px] mb-2 cursor-pointer"
                         style={{ color: 'var(--color-text-secondary)' }}
                         onClick={() =>
@@ -204,7 +206,7 @@ export function ApprovalBell() {
                         }
                       >
                         {isExpanded ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-                        {isExpanded ? 'Hide details' : 'View details'}
+                        {isExpanded ? 'Detayları gizle' : 'Detayları göster'}
                       </button>
                     )}
 
@@ -224,9 +226,10 @@ export function ApprovalBell() {
                       </pre>
                     )}
 
-                    {/* Approve / Deny */}
+                    {/* Onayla / Reddet */}
                     <div className="flex gap-2">
                       <button
+                        type="button"
                         onClick={() => handleApprove(action.id)}
                         disabled={isLoading}
                         className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-40"
@@ -237,9 +240,10 @@ export function ApprovalBell() {
                         }}
                       >
                         <CheckCircle size={12} />
-                        Approve
+                        Onayla
                       </button>
                       <button
+                        type="button"
                         onClick={() => handleDeny(action.id)}
                         disabled={isLoading}
                         className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg text-xs font-semibold transition-opacity cursor-pointer disabled:opacity-40"
@@ -250,7 +254,7 @@ export function ApprovalBell() {
                         }}
                       >
                         <XCircle size={12} />
-                        Deny
+                        Reddet
                       </button>
                     </div>
                   </div>
