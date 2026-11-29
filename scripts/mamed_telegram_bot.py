@@ -382,9 +382,21 @@ def main() -> None:
         if chat is None or not _is_chat_allowed(chat.id):
             return
         import asyncio
+        from datetime import datetime, timedelta, timezone
+        from zoneinfo import ZoneInfo
         from openjarvis.server.campus_dining import fetch_daily_dining_menu
 
-        res = await asyncio.to_thread(fetch_daily_dining_menu)
+        arg = " ".join(context.args).strip().lower() if context.args else ""
+        try:
+            today_tr = datetime.now(ZoneInfo("Europe/Istanbul")).date()
+        except Exception:
+            today_tr = datetime.now(timezone(timedelta(hours=3))).date()
+
+        target_date = today_tr
+        if arg in ("yarin", "yarın"):
+            target_date = today_tr + timedelta(days=1)
+
+        res = await asyncio.to_thread(fetch_daily_dining_menu, target_date)
         if res.get("available") and res.get("menu_text"):
             await update.message.reply_text(str(res["menu_text"])[:4000])
         else:

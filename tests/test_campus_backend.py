@@ -249,3 +249,40 @@ def test_campus_routes_crud(tmp_path: Path, monkeypatch):
     r_ex_get = client.get("/v1/mamed/campus/exams")
     assert r_ex_get.status_code == 200
     assert r_ex_get.json()["exams"][0]["course_code"] == "ME309"
+
+
+def test_live_context_refreshes_stale_dining_cache(tmp_path: Path, monkeypatch):
+    from datetime import date as date_cls
+    from openjarvis.intelligence.campus_store import DiningConfig, save_dining_config
+    from openjarvis.server import campus_dining, mamed_modes
+
+    monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
+    mamed_modes._DINING_MISS_COOLDOWN.clear()
+    save_dining_config(
+        DiningConfig(
+            url="https://mediko.gazi.edu.tr/view/page/20412/yemek-listesi",
+            cached_date="2020-01-01",
+            cached_menu_text="Eski menü",
+        ),
+        tmp_path / "campus",
+    )
+
+    called_dates = []
+
+    def fake_fetch(target_date=None, **kwargs):
+        called_dates.append(target_date)
+        return {
+            "available": True,
+            "date": target_date.isoformat() if target_date else "",
+            "menu_text": "30 Kasım 2026 Gazi Yemekhane Menüsü:\n- Ezogelin Çorbası\n- Ayran",
+            "items": ["Ezogelin Çorbası", "Ayran"],
+            "cached": False,
+            "reason": "",
+        }
+
+    monkeypatch.setattr(campus_dining, "fetch_daily_dining_menu", fake_fetch)
+    ctx = mamed_modes.build_campus_live_context()
+    assert len(called_dates) == 1
+    assert isinstance(called_dates[0], date_cls)
+    assert "Ezogelin Çorbası" in ctx
+    assert "Eski menü" not in ctx

@@ -52,16 +52,21 @@ if (-not $Token) {
 }
 
 $TgToken = [Environment]::GetEnvironmentVariable("TELEGRAM_BOT_TOKEN", "Process")
+$CloudFallback = [Environment]::GetEnvironmentVariable("MAMED_CLOUD_FALLBACK_URL", "Process")
+$ForceLocalTg = [Environment]::GetEnvironmentVariable("MAMED_FORCE_LOCAL_TELEGRAM", "Process")
+$ShouldStartLocalTg = [bool]($TgToken -and ((-not $CloudFallback) -or ($ForceLocalTg -eq "1")))
 $TgJob = $null
 
 if ($Background) {
     Write-ServerLog "Mamed sunucusu arka plan modunda baslatiliyor."
-    if ($TgToken) {
+    if ($ShouldStartLocalTg) {
         $TgScript = Join-Path $RepoRoot "scripts\mamed_telegram_bot.py"
         if (Test-Path $TgScript) {
             $TgJob = Start-Process -FilePath $PythonExe -ArgumentList "`"$TgScript`"" -WorkingDirectory $RepoRoot -WindowStyle Hidden -RedirectStandardOutput $TgOutLog -RedirectStandardError $TgErrLog -PassThru
             Write-ServerLog "Telegram botu arka planda baslatildi (PID=$($TgJob.Id))."
         }
+    } elseif ($TgToken -and $CloudFallback) {
+        Write-ServerLog "Bilgi: Bulut sunucu ($CloudFallback) 7/24 Telegram botu calistirdigi icin yerel Telegram botu atlandi."
     } else {
         Write-ServerLog "Bilgi: TELEGRAM_BOT_TOKEN bos oldugu icin Telegram botu atlandi."
     }
@@ -108,11 +113,14 @@ Write-Host ""
 
 Write-ServerLog "Mamed sunucusu etkilesimli modda baslatiliyor (LAN=$LanIp)."
 
-if ($TgToken) {
+if ($ShouldStartLocalTg) {
     Write-Host "Telegram botu arka planda baslatiliyor..." -ForegroundColor Green
     $TgScript = Join-Path $RepoRoot "scripts\mamed_telegram_bot.py"
     $TgJob = Start-Process -FilePath $PythonExe -ArgumentList "`"$TgScript`"" -WorkingDirectory $RepoRoot -PassThru -NoNewWindow
     Write-ServerLog "Telegram botu baslatildi (PID=$($TgJob.Id))."
+} elseif ($TgToken -and $CloudFallback) {
+    Write-Host "Bilgi: Bulut sunucu Telegram botunu 7/24 calistirdigi icin yerel bot atlandi." -ForegroundColor DarkGray
+    Write-ServerLog "Bilgi: Bulut sunucu ($CloudFallback) 7/24 Telegram botu calistirdigi icin yerel Telegram botu atlandi."
 } else {
     Write-Host "Bilgi: TELEGRAM_BOT_TOKEN bos oldugu icin Telegram botu atlandi." -ForegroundColor DarkGray
     Write-ServerLog "Bilgi: TELEGRAM_BOT_TOKEN bos oldugu icin Telegram botu atlandi."

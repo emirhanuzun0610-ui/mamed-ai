@@ -6,6 +6,7 @@ import json
 import os
 import re
 import threading
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,6 +21,8 @@ from openjarvis.core.paths import get_config_dir
 ModeId = Literal["fast", "standard", "deep"]
 
 _STATE_LOCK = threading.RLock()
+_DINING_MISS_COOLDOWN: Dict[str, float] = {}
+_DINING_MISS_COOLDOWN_SECONDS = 600.0
 
 _TR_MAP = str.maketrans("çğıöşüÇĞİÖŞÜ", "cgiosuCGIOSU")
 
@@ -369,9 +372,31 @@ def build_campus_live_context() -> str:
                 )
             sections.append("Yaklaşan Sınavlar ve Quizler:\n" + "\n".join(exam_lines))
 
+        today_iso = today_tr.isoformat()
         dcfg = load_dining_config()
-        if dcfg.cached_date == today_tr.isoformat() and dcfg.cached_menu_text:
+        if dcfg.cached_date == today_iso and dcfg.cached_menu_text:
             sections.append("Bugünün Yemekhane Menüsü:\n" + dcfg.cached_menu_text)
+        else:
+            now_mono = time.monotonic()
+            last_miss = _DINING_MISS_COOLDOWN.get(today_iso)
+            if last_miss is None or (now_mono - last_miss) >= _DINING_MISS_COOLDOWN_SECONDS:
+                from openjarvis.server.campus_dining import fetch_daily_dining_menu
+
+                dining_res = fetch_daily_dining_menu(target_date=today_tr)
+                if dining_res.get("available") and dining_res.get("menu_text"):
+                    _DINING_MISS_COOLDOWN.pop(today_iso, None)
+                    sections.append("Bugünün Yemekhane Menüsü:\n" + str(dining_res["menu_text"]))
+                else:
+                    _DINING_MISS_COOLDOWN[today_iso] = now_mono
+                    reason = str(
+                        dining_res.get("reason")
+                        or "Bugün için yayınlanmış yemek menüsü bulunmuyor."
+                    )
+                    sections.append(f"Bugünün Yemekhane Durumu ({today_iso}): {reason}")
+            else:
+                sections.append(
+                    f"Bugünün Yemekhane Durumu ({today_iso}): Bugün için yayınlanmış yemek menüsü bulunmuyor."
+                )
     except Exception:
         pass
 
